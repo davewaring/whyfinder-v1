@@ -13,21 +13,10 @@ import {
   BrainDriveWhyDetectorProps,
   BrainDriveWhyDetectorState,
   ChatMessage,
-  ModelInfo,
-  SessionData,
-  SessionMode,
-  SessionPhase,
   IkigaiPhase,
-  IkigaiProfile,
   IkigaiProfileCreate,
   WhyProfile,
   PhaseStorageData,
-  Phase1StoredData,
-  Phase2StoredData,
-  Phase3StoredData,
-  Phase4StoredData,
-  PhaseAnswerCounts,
-  AutoFilledPhases,
   generateId,
   createEmptyPhaseStorage,
   INITIAL_SESSION_DATA,
@@ -38,19 +27,15 @@ import {
   IKIGAI_PHASE_ORDER,
   IKIGAI_PHASE_LABELS,
   hasEnoughAnswers,
-  hasEnoughForPhase,
-  getNextPhase,
-  isIkigaiReadyToSave
 } from './types';
 
 import { AIService } from './services';
-import { 
-  INITIAL_GREETING, 
+import {
+  INITIAL_GREETING,
   WHY_COMPLETE_SAVE_PROMPT,
   WHY_SAVED_PROCEED_PROMPT,
   IKIGAI_REQUIRES_WHY_PROFILE,
   IKIGAI_SELECT_WHY_PROFILE,
-  IKIGAI_ANALYZING_WHY,
   getIkigaiAnalysisResult,
   IKIGAI_PHASE1_INTRO,
   IKIGAI_PHASE2_INTRO,
@@ -488,8 +473,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
   }
 
   private analyzeAndUpdatePhase(userMessage: string) {
-    const { currentPhase, sessionData, messages, whyFinderExchangeCount } = this.state;
-    const userMessagesInPhase = messages.filter(m => m.phase === currentPhase && m.sender === 'user').length;
+    const { currentPhase, sessionData, whyFinderExchangeCount } = this.state;
     
     let newPhase = currentPhase;
     let newSessionData = { ...sessionData };
@@ -670,14 +654,6 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     return items;
   }
   
-  // Helper: Extract a text section
-  private extractSection(content: string, sectionName: string): string {
-    const regex = new RegExp(`\\*\\*${sectionName}[^:]*:\\*\\*([\\s\\S]*?)(?=\\*\\*|$)`, 'i');
-    const match = content.match(regex);
-    if (!match) return '';
-    return match[1].trim().replace(/\n+/g, ' ').substring(0, 500);
-  }
-
   private handleSkipSaveWhy = () => {
     this.setState({ showSaveWhyPrompt: false, showBuildIkigaiPrompt: true });
   };
@@ -1849,7 +1825,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
   }
 
   private renderInput() {
-    const { inputText, isLoading, isStreaming, currentPhase, sessionMode, isIkigaiComplete, showSaveWhyPrompt, currentIkigaiPhase, phaseAnswerCounts } = this.state;
+    const { inputText, isLoading, isStreaming, currentPhase, sessionMode, isIkigaiComplete, showSaveWhyPrompt } = this.state;
 
     const isWhyFinderComplete = sessionMode === 'why_finder' && currentPhase === 'completed';
     const shouldHideInput = (isWhyFinderComplete && !showSaveWhyPrompt) || isIkigaiComplete;
@@ -1863,13 +1839,6 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
         </div>
       );
     }
-
-    // Get current phase answer count
-    let currentCount = 0;
-    if (currentIkigaiPhase === 'phase1_love') currentCount = phaseAnswerCounts.love;
-    else if (currentIkigaiPhase === 'phase2_good_at') currentCount = phaseAnswerCounts.goodAt;
-    else if (currentIkigaiPhase === 'phase3_world') currentCount = phaseAnswerCounts.worldNeeds;
-    else if (currentIkigaiPhase === 'phase4_paid') currentCount = phaseAnswerCounts.paidFor;
 
     return (
       <div className="why-input">

@@ -236,8 +236,8 @@ Start with "Why Discovery" first!`;
 
 export function getCoachSystemPrompt(
   phase: SessionPhase,
-  sessionData: SessionData,
-  conversationHistory: { role: string; content: string }[],
+  _sessionData: SessionData,  // Reserved for future context injection
+  _conversationHistory: { role: string; content: string }[],  // Reserved for future context injection
   exchangeCount: number
 ): string {
   const phaseInstructions = getPhaseInstructions(phase);

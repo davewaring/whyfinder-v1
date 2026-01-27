@@ -10,10 +10,10 @@
  * - Temp State: 'braindrive_temp_state'
  */
 
-import { 
-  Services, 
-  ModelInfo, 
-  SessionPhase, 
+import {
+  Services,
+  ModelInfo,
+  SessionPhase,
   SessionData,
   IkigaiPhase,
   IkigaiProfile,
@@ -23,10 +23,6 @@ import {
   WhyProfileSummary,
   CandidateStrength,
   PhaseStorageData,
-  Phase1StoredData,
-  Phase2StoredData,
-  Phase3StoredData,
-  Phase4StoredData,
   ComputedOverlaps,
   ChatMessage,
   PhaseAnswerCounts,
