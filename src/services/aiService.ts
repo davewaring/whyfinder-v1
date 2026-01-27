@@ -417,7 +417,17 @@ export class AIService {
    */
   private extractValidJson(response: string): any | null {
     if (!response) return null;
-    
+
+    // Strategy 0: Try parsing the trimmed response as valid JSON directly
+    const trimmed = response.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return JSON.parse(trimmed);
+      } catch (e) {
+        // Continue to extraction strategies
+      }
+    }
+
     // Strategy 1: Look for JSON in code blocks
     const codeBlockMatch = response.match(/```(?:json)?\s*([\s\S]*?)```/);
     if (codeBlockMatch) {
@@ -427,7 +437,7 @@ export class AIService {
         // Continue to next strategy
       }
     }
-    
+
     // Strategy 2: Find all potential JSON objects and try each
     const jsonMatches = response.match(/\{[\s\S]*?\}(?=\s*(?:\n|$|[^{]))/g);
     if (jsonMatches) {
