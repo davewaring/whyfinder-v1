@@ -1,32 +1,35 @@
 /**
- * BrainDriveWhyDetector
+ * BrainDriveWhyDetector (Functional Component)
  * Find Your Why - Multi-agent coaching flow
  * With Why Profiles, Ikigai Builder (4 phases), and Decision Helper
  */
 
-import React, { Component } from 'react';
+import { useState, useEffect, useRef, useCallback, ChangeEvent } from 'react';
 
 import './BrainDriveWhyDetector.css';
 import {
   BrainDriveWhyDetectorProps,
-  BrainDriveWhyDetectorState,
-  ChatMessage as ChatMessageType,
+  ChatMessage,
   IkigaiPhase,
-  IkigaiProfileCreate,
+  SessionPhase,
+  SessionMode,
+  ModelInfo,
   WhyProfile,
+  IkigaiProfile,
+  SessionData,
   PhaseStorageData,
+  PhaseAnswerCounts,
+  AutoFilledPhases,
   generateId,
   createEmptyPhaseStorage,
   INITIAL_SESSION_DATA,
   INITIAL_PHASE_COUNTS,
   INITIAL_AUTO_FILLED,
-  WHY_FINDER_TOTAL_EXCHANGES,
   MIN_ANSWERS_PER_PHASE,
-  hasEnoughAnswers,
 } from './types';
 
 import {
-  ChatMessage,
+  ChatMessage as ChatMessageComponent,
   PhaseTracker,
   ChatInput,
   ProfileSaveCard,
@@ -34,1277 +37,326 @@ import {
 } from './components';
 
 import { AIService } from './services';
+import { useWhyFinder, useIkigai, useDecisionHelper, useProfiles } from './hooks';
 import {
-  INITIAL_GREETING,
   WHY_COMPLETE_SAVE_PROMPT,
-  WHY_SAVED_PROCEED_PROMPT,
+  getIkigaiAnalysisResult,
   IKIGAI_REQUIRES_WHY_PROFILE,
   IKIGAI_SELECT_WHY_PROFILE,
-  getIkigaiAnalysisResult,
-  IKIGAI_PHASE1_INTRO,
-  IKIGAI_PHASE2_INTRO,
-  IKIGAI_PHASE3_INTRO,
-  IKIGAI_PHASE4_INTRO,
-  IKIGAI_COMPLETE_MESSAGE,
-  DECISION_HELPER_INTRO,
-  NO_IKIGAI_PROFILE_MESSAGE
+  NO_IKIGAI_PROFILE_MESSAGE,
 } from './prompts';
 
-function stripTrailingQuestions(response: string): string {
-  if (!response || !/YOUR WHY IS:/i.test(response)) return response;
-  const lines = response.split('\n');
-  const filtered = lines.filter((line, i) => {
-    const trimmed = line.trim();
-    if (i >= lines.length - 3 && trimmed.endsWith('?') && trimmed.length < 100) return false;
-    return true;
-  });
-  return filtered.join('\n').trim();
-}
-
 /**
- * HARD ENFORCEMENT: Strip out any premature Why statement from model response.
- * If model tries to give Why before exchange 12, we remove it and keep only questions.
- * Returns { cleanedContent, hadPrematureWhy }
+ * BrainDriveWhyDetector - Functional Component using hooks
  */
-function enforceNoEarlyWhy(response: string, exchangeCount: number, totalExchanges: number): { cleanedContent: string; hadPrematureWhy: boolean } {
-  // Check for various Why statement formats
-  const hasWhyStatement = /YOUR WHY IS:?/i.test(response) || 
-                          /\*\*YOUR WHY[:\s]/i.test(response) ||
-                          /Your Why[:\s]/i.test(response);
-  
-  // If it's exchange 12+, allow the Why
-  if (exchangeCount >= totalExchanges) {
-    return { cleanedContent: response, hadPrematureWhy: false };
-  }
-  
-  // If no Why statement, nothing to strip
-  if (!hasWhyStatement) {
-    return { cleanedContent: response, hadPrematureWhy: false };
-  }
-  
-  // PREMATURE WHY DETECTED - Strip it out
-  console.warn(`PREMATURE WHY DETECTED at exchange ${exchangeCount}/${totalExchanges} - stripping`);
-  
-  // Find where the Why section starts and remove everything from there
-  const whyIndex = response.search(/\*?\*?YOUR WHY[:\s]/i);
-  if (whyIndex > 0) {
-    let cleaned = response.substring(0, whyIndex).trim();
-    
-    // If we stripped too much, add a fallback question
-    if (cleaned.length < 50) {
-      cleaned = "I'm still learning about you. Tell me more about a time when you felt completely in your element - what were you doing and why did it matter to you?";
+function BrainDriveWhyDetector({ services }: BrainDriveWhyDetectorProps) {
+  // Refs
+  const aiServiceRef = useRef<AIService | null>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const themeListenerRef = useRef<((theme: string) => void) | null>(null);
+
+  // UI State
+  const [currentTheme, setCurrentTheme] = useState('light');
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [error, setError] = useState('');
+
+  // Model State
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [selectedModel, setSelectedModel] = useState<ModelInfo | null>(null);
+  const [isLoadingModels, setIsLoadingModels] = useState(true);
+
+  // Chat State
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [inputText, setInputText] = useState('');
+
+  // Session State
+  const [sessionStarted, setSessionStarted] = useState(false);
+  const [currentPhase, setCurrentPhase] = useState<SessionPhase>('intro');
+  const [sessionData, setSessionData] = useState<SessionData>({ ...INITIAL_SESSION_DATA });
+  const [whyFinderExchangeCount, setWhyFinderExchangeCount] = useState(0);
+  const [whyFinderSessionId, setWhyFinderSessionId] = useState<string | null>(null);
+
+  // Mode State
+  const [sessionMode, setSessionMode] = useState<SessionMode>('why_finder');
+
+  // Profile State
+  const [whyProfiles, setWhyProfiles] = useState<WhyProfile[]>([]);
+  const [selectedWhyProfileId, setSelectedWhyProfileId] = useState<string | null>(null);
+  const [ikigaiProfiles, setIkigaiProfiles] = useState<IkigaiProfile[]>([]);
+  const [selectedIkigaiProfileId, setSelectedIkigaiProfileId] = useState<string | null>(null);
+
+  // Ikigai State
+  const [currentIkigaiPhase, setCurrentIkigaiPhase] = useState<IkigaiPhase>('phase1_love');
+  const [phaseAnswerCounts, setPhaseAnswerCounts] = useState<PhaseAnswerCounts>({ ...INITIAL_PHASE_COUNTS });
+  const [phaseStorage, setPhaseStorage] = useState<PhaseStorageData>(createEmptyPhaseStorage());
+  const [autoFilledPhases, setAutoFilledPhases] = useState<AutoFilledPhases>({ ...INITIAL_AUTO_FILLED });
+  const [isIkigaiComplete, setIsIkigaiComplete] = useState(false);
+
+  // UI Flags
+  const [showBuildIkigaiPrompt, setShowBuildIkigaiPrompt] = useState(false);
+  const [showSaveWhyPrompt, setShowSaveWhyPrompt] = useState(false);
+  const [profileName, setProfileName] = useState('');
+  const [whyProfileName, setWhyProfileName] = useState('');
+
+  // Initialize Ikigai hook
+  const { sendIkigaiBuilderMessage } = useIkigai({
+    aiService: aiServiceRef.current,
+    selectedModel,
+    currentIkigaiPhase,
+    phaseStorage,
+    phaseAnswerCounts,
+    autoFilledPhases,
+    selectedWhyProfileId,
+    whyProfiles,
+    messages,
+    isLoading,
+    sessionMode,
+    onMessagesChange: setMessages,
+    onPhaseStorageChange: setPhaseStorage,
+    onPhaseChange: setCurrentIkigaiPhase,
+    onAnswerCountsChange: setPhaseAnswerCounts,
+    onAutoFilledChange: setAutoFilledPhases,
+    onLoadingChange: setIsLoading,
+    onStreamingChange: setIsStreaming,
+    onIkigaiCompleteChange: setIsIkigaiComplete,
+    onError: setError,
+  });
+
+  // Initialize Decision Helper hook
+  const { sendDecisionHelperMessage } = useDecisionHelper({
+    aiService: aiServiceRef.current,
+    selectedModel,
+    selectedIkigaiProfileId,
+    ikigaiProfiles,
+    messages,
+    onMessagesChange: setMessages,
+    onLoadingChange: setIsLoading,
+    onStreamingChange: setIsStreaming,
+    onError: setError,
+  });
+
+  // Initialize Why Finder hook
+  const { sendCoachMessage, stopGeneration } = useWhyFinder({
+    aiService: aiServiceRef.current,
+    selectedModel,
+    currentPhase,
+    sessionData,
+    messages,
+    sessionMode,
+    whyFinderExchangeCount,
+    whyFinderSessionId,
+    onMessagesChange: setMessages,
+    onSessionDataChange: setSessionData,
+    onPhaseChange: setCurrentPhase,
+    onExchangeCountChange: setWhyFinderExchangeCount,
+    onLoadingChange: setIsLoading,
+    onStreamingChange: setIsStreaming,
+    onShowSaveWhyPrompt: setShowSaveWhyPrompt,
+    onError: setError,
+    onSendIkigaiMessage: sendIkigaiBuilderMessage,
+    onSendDecisionMessage: sendDecisionHelperMessage,
+  });
+
+  // Initialize Profiles hook
+  const { handleSaveWhyProfile, handleSkipSaveWhy, handleSaveIkigaiProfile, loadProfiles, clearTempState } = useProfiles({
+    aiService: aiServiceRef.current,
+    selectedModel,
+    messages,
+    sessionData,
+    whyFinderExchangeCount,
+    whyProfileName,
+    profileName,
+    phaseStorage,
+    selectedWhyProfileId,
+    whyProfiles,
+    autoFilledPhases,
+    isLoading,
+    onMessagesChange: setMessages,
+    onWhyProfilesChange: setWhyProfiles,
+    onIkigaiProfilesChange: setIkigaiProfiles,
+    onSelectedWhyProfileIdChange: setSelectedWhyProfileId,
+    onSelectedIkigaiProfileIdChange: setSelectedIkigaiProfileId,
+    onShowSaveWhyPromptChange: setShowSaveWhyPrompt,
+    onShowBuildIkigaiPromptChange: setShowBuildIkigaiPrompt,
+    onIkigaiCompleteChange: setIsIkigaiComplete,
+    onPhaseStorageChange: setPhaseStorage,
+    onProfileNameChange: setProfileName,
+    onLoadingChange: setIsLoading,
+    onError: setError,
+  });
+
+  // Auto-scroll to bottom when messages change
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  // Initialize theme
+  useEffect(() => {
+    if (services?.theme) {
+      const theme = services.theme.getCurrentTheme();
+      setCurrentTheme(theme);
+      themeListenerRef.current = (newTheme: string) => setCurrentTheme(newTheme);
+      services.theme.addThemeChangeListener(themeListenerRef.current);
     }
-    
-    // Make sure it ends with a question
-    if (!cleaned.endsWith('?')) {
-      cleaned += "\n\nWhat else would you like to share about this?";
-    }
-    
-    return { cleanedContent: cleaned, hadPrematureWhy: true };
-  }
-  
-  // Fallback - return a generic follow-up question
-  return { 
-    cleanedContent: "That's really interesting. Can you tell me more about a specific moment when you felt most alive and engaged? What were you doing?",
-    hadPrematureWhy: true 
-  };
-}
-
-
-class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainDriveWhyDetectorState> {
-  private aiService: AIService | null = null;
-  private abortController: AbortController | null = null;
-  private themeChangeListener: ((theme: string) => void) | null = null;
-  private chatEndRef: React.RefObject<HTMLDivElement>;
-  private inputRef: React.RefObject<HTMLTextAreaElement>;
-
-  constructor(props: BrainDriveWhyDetectorProps) {
-    super(props);
-    this.chatEndRef = React.createRef();
-    this.inputRef = React.createRef();
-    
-    this.state = {
-      messages: [],
-      inputText: '',
-      isLoading: false,
-      error: '',
-      currentTheme: 'light',
-      isStreaming: false,
-      isInitializing: true,
-      selectedModel: null,
-      models: [],
-      isLoadingModels: true,
-      sessionStarted: false,
-      currentPhase: 'intro',
-      sessionData: { ...INITIAL_SESSION_DATA },
-      whyFinderExchangeCount: 0,
-      sessionMode: 'why_finder',
-      whyProfiles: [],
-      selectedWhyProfileId: null,
-      ikigaiProfiles: [],
-      selectedIkigaiProfileId: null,
-      currentIkigaiPhase: 'phase1_love',
-      phaseAnswerCounts: { ...INITIAL_PHASE_COUNTS },
-      phaseStorage: createEmptyPhaseStorage(),
-      showBuildIkigaiPrompt: false,
-      showSaveWhyPrompt: false,
-      isIkigaiComplete: false,
-      autoFilledPhases: { ...INITIAL_AUTO_FILLED },
-      profileName: '',
-      whyProfileName: '',
-      whyFinderSessionId: null
+    return () => {
+      if (themeListenerRef.current && services?.theme) {
+        services.theme.removeThemeChangeListener(themeListenerRef.current);
+      }
     };
-  }
+  }, [services]);
 
-  async componentDidMount() {
-    this.aiService = new AIService(this.props.services);
-    this.initializeTheme();
-    await this.loadModels();
-    await this.loadProfiles();
-    
-    // ALWAYS clear temp state on page load to ensure fresh session
-    // This prevents any context bleeding from previous runs
-    await this.clearTempState();
-    
-    this.setState({ isInitializing: false }, () => {
-      // Always start fresh
-      this.autoStartSession();
-    });
-  }
+  // Load models
+  const loadModels = useCallback(async () => {
+    if (!aiServiceRef.current) {
+      setIsLoadingModels(false);
+      setError('Service not initialized');
+      return;
+    }
+    try {
+      const loadedModels = await aiServiceRef.current.fetchModels();
+      setModels(loadedModels);
+      setSelectedModel(loadedModels.length > 0 ? loadedModels[0] : null);
+      setIsLoadingModels(false);
+      if (loadedModels.length === 0) {
+        setError('No AI models available. Please configure a model provider.');
+      }
+    } catch (err) {
+      setIsLoadingModels(false);
+      setError('Failed to load AI models');
+    }
+  }, []);
 
-  private autoStartSession = async () => {
-    const { models } = this.state;
+  // Auto-start session
+  const autoStartSession = useCallback(async () => {
     if (models.length > 0) {
-      // Generate unique session ID to prevent any backend caching
       const newSessionId = generateId('why_session');
-      
-      this.setState({
-        sessionStarted: true,
-        selectedModel: models[0],
-        currentPhase: 'intro',
-        sessionMode: 'why_finder',
-        messages: [],
-        sessionData: { ...INITIAL_SESSION_DATA },
-        whyFinderExchangeCount: 0,
-        whyFinderSessionId: newSessionId
-      }, () => this.sendCoachMessage('START_SESSION'));
+      setSessionStarted(true);
+      setSelectedModel(models[0]);
+      setCurrentPhase('intro');
+      setSessionMode('why_finder');
+      setMessages([]);
+      setSessionData({ ...INITIAL_SESSION_DATA });
+      setWhyFinderExchangeCount(0);
+      setWhyFinderSessionId(newSessionId);
+      // Delay to ensure state is updated
+      setTimeout(() => sendCoachMessage('START_SESSION'), 100);
     }
-  };
+  }, [models, sendCoachMessage]);
 
-  componentWillUnmount() {
-    if (this.themeChangeListener && this.props.services?.theme) {
-      this.props.services.theme.removeThemeChangeListener(this.themeChangeListener);
-    }
-    if (this.abortController) this.abortController.abort();
-  }
+  // Initialize on mount
+  useEffect(() => {
+    aiServiceRef.current = new AIService(services);
 
-  componentDidUpdate(_: BrainDriveWhyDetectorProps, prevState: BrainDriveWhyDetectorState) {
-    if (this.state.messages.length !== prevState.messages.length) this.scrollToBottom();
-  }
-
-  private initializeTheme() {
-    if (this.props.services?.theme) {
-      const theme = this.props.services.theme.getCurrentTheme();
-      this.setState({ currentTheme: theme });
-      this.themeChangeListener = (newTheme: string) => this.setState({ currentTheme: newTheme });
-      this.props.services.theme.addThemeChangeListener(this.themeChangeListener);
-    }
-  }
-
-  private async loadModels() {
-    if (!this.aiService) {
-      this.setState({ isLoadingModels: false, error: 'Service not initialized' });
-      return;
-    }
-    try {
-      const models = await this.aiService.fetchModels();
-      this.setState({
-        models,
-        selectedModel: models.length > 0 ? models[0] : null,
-        isLoadingModels: false,
-        error: models.length === 0 ? 'No AI models available. Please configure a model provider.' : ''
-      });
-    } catch (error) {
-      this.setState({ isLoadingModels: false, error: 'Failed to load AI models' });
-    }
-  }
-
-  private async loadProfiles() {
-    if (!this.aiService) return;
-    try {
-      const whyProfiles = await this.aiService.loadWhyProfiles();
-      const ikigaiProfiles = await this.aiService.loadIkigaiProfiles();
-      this.setState({ whyProfiles, ikigaiProfiles });
-    } catch (error) {
-      console.error('Error loading profiles:', error);
-    }
-  }
-
-  private scrollToBottom() {
-    this.chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }
-
-  // ===========================================================================
-  // WHY FINDER MESSAGE HANDLING
-  // ===========================================================================
-
-  private sendCoachMessage = async (userMessage: string) => {
-    const { selectedModel, currentPhase, sessionData, messages, sessionMode, whyFinderExchangeCount } = this.state;
-    
-    if (!this.aiService || !selectedModel) {
-      this.setState({ error: 'No model selected' });
-      return;
-    }
-
-    if (sessionMode === 'ikigai_builder') return this.sendIkigaiBuilderMessage(userMessage);
-    if (sessionMode === 'decision_helper') return this.sendDecisionHelperMessage(userMessage);
-
-    const isSpecialCommand = userMessage === 'START_SESSION';
-    let newExchangeCount = whyFinderExchangeCount;
-    
-    // Create user message object (will be added to state AND context)
-    let userMsg: ChatMessageType | null = null;
-    if (!isSpecialCommand) {
-      newExchangeCount = whyFinderExchangeCount + 1;
-      userMsg = {
-        id: generateId('msg'),
-        sender: 'user',
-        content: userMessage,
-        timestamp: new Date().toISOString(),
-        phase: currentPhase,
-        mode: 'why_finder'
-      };
-    }
-
-    const coachMsgId = generateId('msg');
-    const coachMsg: ChatMessageType = {
-      id: coachMsgId,
-      sender: 'coach',
-      content: userMessage === 'START_SESSION' ? INITIAL_GREETING : '',
-      timestamp: new Date().toISOString(),
-      isStreaming: userMessage !== 'START_SESSION',
-      phase: currentPhase,
-      mode: 'why_finder'
+    const initialize = async () => {
+      await loadModels();
+      await loadProfiles();
+      await clearTempState();
+      setIsInitializing(false);
     };
 
-    // FIX: Build the FULL messages array INCLUDING the new user message
-    // This ensures the model sees all messages including the one just sent
-    const updatedMessages = userMsg 
-      ? [...messages, userMsg, coachMsg]
-      : [...messages, coachMsg];
+    initialize();
+  }, [services, loadModels, loadProfiles, clearTempState]);
 
-    this.setState({
-      messages: updatedMessages,
-      whyFinderExchangeCount: newExchangeCount,
-      isLoading: true,
-      isStreaming: userMessage !== 'START_SESSION',
-      inputText: ''
-    });
-
-    if (userMessage === 'START_SESSION') {
-      this.setState({ isLoading: false });
-      return;
+  // Start session after initialization
+  useEffect(() => {
+    if (!isInitializing && !isLoadingModels && models.length > 0 && !sessionStarted) {
+      autoStartSession();
     }
+  }, [isInitializing, isLoadingModels, models, sessionStarted, autoStartSession]);
 
-    this.abortController = new AbortController();
+  // Event handlers
+  const handleSendMessage = useCallback(() => {
+    if (!inputText.trim() || isLoading) return;
+    sendCoachMessage(inputText.trim());
+    setInputText('');
+  }, [inputText, isLoading, sendCoachMessage]);
 
-    try {
-      // Build context from updatedMessages but EXCLUDE:
-      // 1. The streaming coach message placeholder (coachMsgId)
-      // 2. The current user message (userMsg.id) - because sendToAI adds it separately
-      // This prevents the user message from being sent TWICE to the model
-      const contextMessages = updatedMessages.filter(m => 
-        m.id !== coachMsgId && (userMsg ? m.id !== userMsg.id : true)
-      );
-      const context = this.aiService.buildFullContext(contextMessages);
-
-      if ((currentPhase === 'stories' || currentPhase === 'energy_map') && userMessage.length > 50) {
-        this.extractAndSaveStrengths(userMessage, currentPhase);
-      }
-
-      await this.aiService.sendToCoach(
-        userMessage, currentPhase, sessionData, context, newExchangeCount, selectedModel,
-        (chunk: string) => {
-          this.setState(prev => ({
-            messages: prev.messages.map(m => m.id === coachMsgId ? { ...m, content: m.content + chunk } : m)
-          }));
-        },
-        this.abortController,
-        this.state.whyFinderSessionId || undefined  // Pass session ID to prevent caching
-      );
-
-      // HARD ENFORCEMENT: Process the response after streaming completes
-      this.setState(prev => {
-        const coachMessage = prev.messages.find(m => m.id === coachMsgId);
-        
-        // If no coach message found, just update loading states
-        if (!coachMessage) {
-          return { 
-            ...prev,
-            isLoading: false, 
-            isStreaming: false 
-          };
-        }
-        
-        // ENFORCE: Strip premature Why statements (only if NOT at exchange 12)
-        const { cleanedContent, hadPrematureWhy } = enforceNoEarlyWhy(
-          coachMessage.content, 
-          newExchangeCount, 
-          WHY_FINDER_TOTAL_EXCHANGES
-        );
-        
-        if (hadPrematureWhy) {
-          console.warn(`Blocked premature Why at exchange ${newExchangeCount}`);
-        }
-        
-        // *** HARD STOP: At exchange 12, FORCE COMPLETE regardless of model output ***
-        const isExchange12 = newExchangeCount >= WHY_FINDER_TOTAL_EXCHANGES;
-        const isComplete = isExchange12; // FORCE STOP AT 12
-        
-        console.log(`[WHY FINDER] Exchange ${newExchangeCount}: isComplete=${isComplete} (FORCED AT 12)`);
-        
-        let newSessionData = { ...prev.sessionData };
-        
-        // Extract ALL sections from the final response
-        if (isComplete) {
-          // Extract SUMMARY OF WHAT I LEARNED
-          const summaryMatch = cleanedContent.match(/SUMMARY OF WHAT I LEARNED:?([\s\S]*?)(?=THE PATTERNS|PATTERNS I SEE|YOUR WHY|$)/i);
-          if (summaryMatch) {
-            newSessionData.summary = summaryMatch[1].replace(/\*+/g, '').trim().substring(0, 1000);
-          }
-          
-          // Extract PATTERNS I SEE
-          const patternsMatch = cleanedContent.match(/(?:THE )?PATTERNS I SEE:?([\s\S]*?)(?=YOUR WHY|$)/i);
-          if (patternsMatch) {
-            newSessionData.patterns = patternsMatch[1].replace(/\*+/g, '').trim().substring(0, 1000);
-          }
-          
-          // Extract YOUR WHY IS - try multiple patterns
-          let whyMatch = cleanedContent.match(/YOUR WHY IS:?\s*\*?\*?\s*([^\n]+)/i);
-          if (!whyMatch) whyMatch = cleanedContent.match(/\*\*YOUR WHY[:\s]+\*?\*?\s*([^\n]+)/i);
-          if (whyMatch) {
-            newSessionData.whyStatement = whyMatch[1].replace(/^\*+|\*+$/g, '').trim();
-          }
-          
-          // Extract WHY THIS FITS YOU
-          const explanationMatch = cleanedContent.match(/WHY THIS FITS YOU:?([\s\S]*?)(?=WHAT YOU LOVE|$)/i);
-          if (explanationMatch) {
-            newSessionData.whyExplanation = explanationMatch[1].replace(/\*+/g, '').trim().substring(0, 1000);
-          }
-          
-          // Extract WHAT YOU LOVE - get full section text
-          const loveMatch = cleanedContent.match(/WHAT YOU LOVE[^:]*:?([\s\S]*?)(?=WHAT YOU|$)/i);
-          if (loveMatch) {
-            const loveItems = loveMatch[1].match(/[•\-\*]\s*([^\n•\-\*]+)/g) || [];
-            newSessionData.whatYouLove = loveItems
-              .map(item => item.replace(/^[•\-\*\s]+/, '').replace(/\*+/g, '').trim())
-              .filter(item => item.length > 3);
-          }
-          
-          // Extract WHAT YOU'RE GOOD AT - handle multiple formats:
-          // "WHAT YOU'RE GOOD AT", "WHAT YOU ARE GOOD AT", "What You're Good At"
-          const goodAtMatch = cleanedContent.match(/WHAT YOU[''']?RE GOOD AT[^:]*:?([\s\S]*?)$/i) ||
-                              cleanedContent.match(/WHAT YOU ARE GOOD AT[^:]*:?([\s\S]*?)$/i) ||
-                              cleanedContent.match(/YOUR STRENGTHS[^:]*:?([\s\S]*?)$/i) ||
-                              cleanedContent.match(/GOOD AT[^:]*:?([\s\S]*?)$/i);
-          if (goodAtMatch) {
-            const goodAtItems = goodAtMatch[1].match(/[•\-\*]\s*([^\n•\-\*]+)/g) || [];
-            newSessionData.whatYouAreGoodAt = goodAtItems
-              .map(item => item.replace(/^[•\-\*\s]+/, '').replace(/\*+/g, '').trim())
-              .filter(item => item.length > 3);
-            console.log('[WHY FINDER] Found goodAt items:', newSessionData.whatYouAreGoodAt);
-          } else {
-            console.log('[WHY FINDER] Could not find "What You Are Good At" section');
-          }
-          
-          console.log('[WHY FINDER] Extracted data:', {
-            summary: newSessionData.summary?.substring(0, 50) + '...',
-            patterns: newSessionData.patterns?.substring(0, 50) + '...',
-            whyStatement: newSessionData.whyStatement,
-            whyExplanation: newSessionData.whyExplanation?.substring(0, 50) + '...',
-            whatYouLove: newSessionData.whatYouLove,
-            whatYouAreGoodAt: newSessionData.whatYouAreGoodAt
-          });
-        }
-        
-        // Update messages with cleaned content
-        const updatedMessages = prev.messages.map(m => {
-            if (m.id === coachMsgId) {
-            const finalContent = isComplete ? stripTrailingQuestions(cleanedContent) : cleanedContent;
-            return { ...m, content: finalContent, isStreaming: false };
-            }
-            return m;
-        });
-        
-        return {
-          ...prev,
-          messages: updatedMessages,
-          currentPhase: isComplete ? 'completed' as const : prev.currentPhase,
-          sessionData: newSessionData,
-          showSaveWhyPrompt: isComplete,
-          isLoading: false,
-          isStreaming: false
-        };
-      });
-
-      if (newExchangeCount < WHY_FINDER_TOTAL_EXCHANGES) this.analyzeAndUpdatePhase(userMessage);
-
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        this.setState(prev => ({
-          messages: prev.messages.map(m => m.id === coachMsgId ? { ...m, isStreaming: false, content: m.content + ' [Stopped]' } : m),
-          isLoading: false,
-          isStreaming: false
-        }));
-      } else {
-        this.setState({ error: `Error: ${error instanceof Error ? error.message : 'Unknown error'}`, isLoading: false, isStreaming: false });
-      }
+  const handleKeyPress = useCallback((e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSendMessage();
     }
-  };
+  }, [handleSendMessage]);
 
-  private async extractAndSaveStrengths(userMessage: string, phase: string) {
-    if (!this.aiService || !this.state.selectedModel) return;
-    try {
-      const strengths = await this.aiService.extractStrengths(userMessage, phase, this.state.selectedModel);
-      if (strengths.length > 0) {
-        this.setState(prev => ({
-          sessionData: { ...prev.sessionData, candidateStrengths: [...prev.sessionData.candidateStrengths, ...strengths] }
-        }));
-      }
-    } catch (error) {
-      console.error('Error extracting strengths:', error);
-    }
-  }
+  const handleModelSelect = useCallback((e: ChangeEvent<HTMLSelectElement>) => {
+    const model = models.find(m => m.name === e.target.value);
+    if (model) setSelectedModel(model);
+  }, [models]);
 
-  private analyzeAndUpdatePhase(userMessage: string) {
-    const { currentPhase, sessionData, whyFinderExchangeCount } = this.state;
-    
-    let newPhase = currentPhase;
-    let newSessionData = { ...sessionData };
+  const handleWhyProfileSelect = useCallback((e: ChangeEvent<HTMLSelectElement>) => {
+    setSelectedWhyProfileId(e.target.value || null);
+  }, []);
 
-    if (userMessage.length > 30) {
-      if (currentPhase === 'energy_map') {
-        if (newSessionData.energizers.length < 3) newSessionData.energizers = [...sessionData.energizers, userMessage.substring(0, 150)];
-        else if (newSessionData.drainers.length < 3) newSessionData.drainers = [...sessionData.drainers, userMessage.substring(0, 150)];
-      }
-      if (currentPhase === 'stories') newSessionData.stories = [...sessionData.stories, userMessage.substring(0, 200)];
-    }
+  const handleIkigaiProfileSelect = useCallback((e: ChangeEvent<HTMLSelectElement>) => {
+    setSelectedIkigaiProfileId(e.target.value || null);
+  }, []);
 
-    if (whyFinderExchangeCount <= 3) newPhase = 'intro';
-    else if (whyFinderExchangeCount <= 6) newPhase = 'energy_map';
-    else if (whyFinderExchangeCount <= 10) newPhase = 'stories';
-    else newPhase = 'your_why';
+  const dismissError = useCallback(() => setError(''), []);
 
-    if (newPhase !== currentPhase || JSON.stringify(newSessionData) !== JSON.stringify(sessionData)) {
-      this.setState({ currentPhase: newPhase, sessionData: newSessionData });
-    }
-  }
-
-  // ===========================================================================
-  // WHY PROFILE SAVING
-  // ===========================================================================
-
-  private handleSaveWhyProfile = async () => {
-    const { messages, sessionData, whyFinderExchangeCount, selectedModel, whyProfileName, isLoading } = this.state;
-    
-    // Prevent double-clicks
-    if (isLoading) return;
-    
-    if (!this.aiService) {
-      this.setState({ error: 'Service not initialized. Please refresh the page.' });
-      return;
-    }
-    
-    if (!whyProfileName.trim()) {
-      this.setState({ error: 'Please enter a name for your Why profile' });
-      return;
-    }
-    
-    // Set loading immediately to disable button
-    this.setState({ isLoading: true, error: '' });
-    
-    try {
-      // Get the final coach message which contains the verdict
-      const finalCoachMessage = messages
-        .filter(m => m.mode === 'why_finder' && m.sender === 'coach')
-        .pop();
-      
-      // Extract clean data from the final verdict (or use sessionData as fallback)
-      let whatYouLove = this.extractBulletItems(finalCoachMessage?.content || '', 'WHAT YOU LOVE');
-      let whatYouAreGoodAt = this.extractBulletItems(finalCoachMessage?.content || '', "WHAT YOU'RE GOOD AT");
-      
-      // Fallback to session data if extraction failed
-      if (whatYouLove.length === 0) whatYouLove = sessionData.whatYouLove || [];
-      if (whatYouAreGoodAt.length === 0) whatYouAreGoodAt = sessionData.whatYouAreGoodAt || [];
-      
-      // Limit to 5 items each for efficiency
-      whatYouLove = whatYouLove.slice(0, 5);
-      whatYouAreGoodAt = whatYouAreGoodAt.slice(0, 5);
-      
-      // Create profile with ALL essential verdict data
-      const profile: WhyProfile = {
-        id: generateId('why'),
-        name: whyProfileName.trim(),
-        createdAt: new Date().toISOString(),
-        
-        // Full verdict sections from sessionData (extracted at exchange 12)
-        summary: sessionData.summary || '',
-        patterns: sessionData.patterns || '',
-        whyStatement: sessionData.whyStatement || '',
-        whyExplanation: sessionData.whyExplanation || '',
-        
-        // For Ikigai Builder
-        whatYouLove: whatYouLove,
-        whatYouAreGoodAt: whatYouAreGoodAt,
-        
-        // Metadata
-        modelUsed: selectedModel?.name || 'unknown',
-        exchangeCount: whyFinderExchangeCount
-      };
-      
-      console.log('[WHY FINDER] Saving profile:', {
-        summary: profile.summary?.substring(0, 50) + '...',
-        patterns: profile.patterns?.substring(0, 50) + '...',
-        whyStatement: profile.whyStatement,
-        whatYouLove: profile.whatYouLove,
-        whatYouAreGoodAt: profile.whatYouAreGoodAt
-      });
-      
-      console.log('Saving lean Why profile:', profile.name);
-      await this.aiService.saveWhyProfile(profile);
-      console.log('Why profile saved successfully');
-      
-      const whyProfiles = await this.aiService.loadWhyProfiles();
-      
-      const confirmMsg: ChatMessageType = {
-        id: generateId('msg'),
-        sender: 'coach',
-        content: WHY_SAVED_PROCEED_PROMPT,
-        timestamp: new Date().toISOString(),
-        phase: 'completed',
-        mode: 'why_finder'
-      };
-      
-      this.setState({
-        whyProfiles,
-        selectedWhyProfileId: profile.id,
-        showSaveWhyPrompt: false,
-        showBuildIkigaiPrompt: true,
-        messages: [...this.state.messages, confirmMsg],
-        isLoading: false,
-        error: ''
-      });
-      
-    } catch (error) {
-      console.error('Error saving Why profile:', error);
-      this.setState({ 
-        error: `Failed to save Why profile: ${error instanceof Error ? error.message : 'Unknown error'}`, 
-        isLoading: false 
-      });
-    }
-  };
-  
-  // Helper: Extract bullet items from a section
-  private extractBulletItems(content: string, sectionName: string): string[] {
-    // Handle variations of "WHAT YOU'RE GOOD AT" / "WHAT YOU ARE GOOD AT"
-    let searchName = sectionName;
-    if (sectionName.toLowerCase().includes("good at")) {
-      // Try multiple variations
-      const variations = [
-        "WHAT YOU'RE GOOD AT",
-        "WHAT YOU ARE GOOD AT", 
-        "WHAT YOU\\'RE GOOD AT",
-        "YOUR STRENGTHS"
-      ];
-      for (const variant of variations) {
-        const regex = new RegExp(`\\*{0,2}${variant}[^:]*:?\\*{0,2}([\\s\\S]*?)(?=\\*{1,2}[A-Z]|$)`, 'i');
-        const match = content.match(regex);
-        if (match) {
-          return this.parseBulletSection(match[1]);
-        }
-      }
-      return [];
-    }
-    
-    // Standard extraction for other sections
-    const regex = new RegExp(`\\*{1,2}${searchName}[^:]*:\\*{0,2}([\\s\\S]*?)(?=\\*{1,2}[A-Z]|$)`, 'i');
-    const match = content.match(regex);
-    if (!match) return [];
-    
-    return this.parseBulletSection(match[1]);
-  }
-  
-  private parseBulletSection(text: string): string[] {
-    const items: string[] = [];
-    const lines = text.split('\n');
-    for (const line of lines) {
-      // Remove bullet markers, asterisks, dashes at start
-      let cleaned = line.replace(/^[\s•\-\*]+/, '').trim();
-      // Remove any remaining asterisks (markdown bold)
-      cleaned = cleaned.replace(/\*+/g, '').trim();
-      
-      // Skip if:
-      // - Empty or too short
-      // - Looks like a header (ends with colon, contains all caps section names)
-      // - Contains markdown formatting remnants
-      const isHeader = cleaned.endsWith(':') || 
-                       /^[A-Z\s]{5,}$/.test(cleaned) ||
-                       /WHAT YOU|PATTERNS|SUMMARY|WHY THIS/i.test(cleaned);
-      
-      if (cleaned && cleaned.length > 5 && !isHeader) {
-        items.push(cleaned);
-      }
-    }
-    return items;
-  }
-  
-  private handleSkipSaveWhy = () => {
-    this.setState({ showSaveWhyPrompt: false, showBuildIkigaiPrompt: true });
-  };
-
-  // ===========================================================================
-  // IKIGAI BUILDER (4 Phases)
-  // ===========================================================================
-
-  // Minimum message length to count as a meaningful answer
-  private static MIN_ANSWER_LENGTH = 15;
-
-  private sendIkigaiBuilderMessage = async (userMessage: string) => {
-    const { selectedModel, currentIkigaiPhase, phaseStorage, phaseAnswerCounts, selectedWhyProfileId, whyProfiles, isLoading } = this.state;
-    
-    // PREVENT RAPID CLICKS - if already loading, ignore
-    if (isLoading) {
-      console.log('[IKIGAI] Already loading, ignoring message');
-      return;
-    }
-    
-    if (!this.aiService || !selectedModel) {
-      this.setState({ error: 'No model selected' });
-      return;
-    }
-
-    const isPhaseStart = userMessage.startsWith('START_PHASE_');
-    
-    if (isPhaseStart) {
-      const phaseIntro = this.getIkigaiPhaseIntroMessage(currentIkigaiPhase);
-      const introMsg: ChatMessageType = {
-        id: generateId('msg'),
-        sender: 'coach',
-        content: phaseIntro,
-        timestamp: new Date().toISOString(),
-        phase: currentIkigaiPhase,
-        mode: 'ikigai_builder'
-      };
-      this.setState(prev => ({ messages: [...prev.messages, introMsg] }));
-      return;
-    }
-    
-    // CRITICAL: Get fresh messages from state to avoid stale data
-    const currentMessages = this.state.messages;
-    
-    // Create user message
-    const userMsg: ChatMessageType = {
-      id: generateId('msg'),
-      sender: 'user',
-      content: userMessage,
-      timestamp: new Date().toISOString(),
-      phase: currentIkigaiPhase,
-      mode: 'ikigai_builder'
-    };
-    
-    // Create placeholder for coach response
-    const coachMsgId = generateId('msg');
-    const coachMsg: ChatMessageType = {
-      id: coachMsgId,
-      sender: 'coach',
-      content: '',
-      timestamp: new Date().toISOString(),
-      isStreaming: true,
-      phase: currentIkigaiPhase,
-      mode: 'ikigai_builder'
-    };
-
-    // Build context BEFORE setting state to avoid race conditions
-    // Include all messages from current phase EXCEPT the new ones we're adding
-    const historyMessages = currentMessages
-      .filter(m => m.mode === 'ikigai_builder' && m.phase === currentIkigaiPhase)
-      .map(m => ({ role: m.sender === 'user' ? 'user' : 'assistant', content: m.content }));
-    
-    console.log('[IKIGAI] Context being sent to model:', historyMessages.length, 'messages');
-    historyMessages.forEach((m, i) => console.log(`  [${i}] ${m.role}: ${m.content.substring(0, 50)}...`));
-
-    // Check if this answer will complete the phase (3rd meaningful answer)
-    const trimmedMessage = userMessage.trim().toLowerCase();
-    const fillerResponses = ['ok', 'okay', 'yes', 'no', 'maybe', 'sure', 'i guess', 'i think so', 'not sure', 'idk'];
-    const isMeaningful = trimmedMessage.length >= BrainDriveWhyDetector.MIN_ANSWER_LENGTH && 
-                         !fillerResponses.includes(trimmedMessage);
-    
-    // Calculate what the new count will be
-    let currentCount = 0;
-    switch (currentIkigaiPhase) {
-      case 'phase1_love': currentCount = phaseAnswerCounts.love; break;
-      case 'phase2_good_at': currentCount = phaseAnswerCounts.goodAt; break;
-      case 'phase3_world': currentCount = phaseAnswerCounts.worldNeeds; break;
-      case 'phase4_paid': currentCount = phaseAnswerCounts.paidFor; break;
-    }
-    const willCompletePhase = isMeaningful && (currentCount + 1) >= MIN_ANSWERS_PER_PHASE;
-    
-    console.log(`[IKIGAI] Phase ${currentIkigaiPhase}: count=${currentCount}, willComplete=${willCompletePhase}`);
-
-    // If this will complete the phase, DON'T call the coach - just add message and move on
-    if (willCompletePhase) {
-      console.log(`[IKIGAI] *** Phase ${currentIkigaiPhase} complete with 3rd answer - skipping coach, moving to next phase ***`);
-      
-      // Add user message + a "processing" message to show loading state
-      const processingMsg: ChatMessageType = {
-        id: generateId('msg'),
-        sender: 'coach',
-        content: '✅ Got it! Processing your answers and preparing the next phase...',
-        timestamp: new Date().toISOString(),
-        phase: currentIkigaiPhase,
-        mode: 'ikigai_builder',
-        isStreaming: true  // Shows loading indicator
-      };
-      
-      this.setState({
-        messages: [...currentMessages, userMsg, processingMsg],
-        inputText: '',
-        isLoading: true  // Show loading state
-      });
-      
-      // Update counter and trigger phase completion
-      this.updatePhaseAnswerCount(userMessage);
-      return;
-    }
-
-    // NOT completing phase - continue with normal coach conversation
-    // Add BOTH messages to state
-    const updatedMessages = [...currentMessages, userMsg, coachMsg];
-    
-    this.setState({
-      messages: updatedMessages,
-      isLoading: true,
-      isStreaming: true,
-      inputText: ''
-    });
-
-    // COUNT ANSWER IMMEDIATELY when user sends message
-    this.updatePhaseAnswerCount(userMessage);
-
-    this.abortController = new AbortController();
-
-    try {
-      const whyProfile = selectedWhyProfileId ? whyProfiles.find(p => p.id === selectedWhyProfileId) || null : null;
-
-      await this.aiService.sendToIkigaiBuilder(
-        userMessage, currentIkigaiPhase, phaseStorage, phaseAnswerCounts, historyMessages, selectedModel,
-        (chunk: string) => {
-          this.setState(prev => ({
-            messages: prev.messages.map(m => m.id === coachMsgId ? { ...m, content: m.content + chunk } : m)
-          }));
-        },
-        this.abortController,
-        whyProfile
-      );
-
-      this.setState(prev => ({
-        messages: prev.messages.map(m => m.id === coachMsgId ? { ...m, isStreaming: false } : m),
-        isLoading: false,
-        isStreaming: false
-      }));
-
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        this.setState(prev => ({
-          messages: prev.messages.map(m => m.id === coachMsgId ? { ...m, isStreaming: false, content: m.content + ' [Stopped]' } : m),
-          isLoading: false,
-          isStreaming: false
-        }));
-      } else {
-        this.setState({ error: `Error: ${error instanceof Error ? error.message : 'Unknown error'}`, isLoading: false, isStreaming: false });
-      }
-    }
-  };
-
-  private getIkigaiPhaseIntroMessage(phase: IkigaiPhase): string {
-    switch (phase) {
-      case 'phase1_love': return IKIGAI_PHASE1_INTRO;
-      case 'phase2_good_at': return IKIGAI_PHASE2_INTRO;
-      case 'phase3_world': return IKIGAI_PHASE3_INTRO;
-      case 'phase4_paid': return IKIGAI_PHASE4_INTRO;
-      case 'complete': return IKIGAI_COMPLETE_MESSAGE;
-      default: return '';
-    }
-  }
-
-  /**
-   * Update phase answer count.
-   * Only counts as an answer if the message is meaningful (not just "ok", "yes", etc.)
-   */
-  private updatePhaseAnswerCount(userMessage: string) {
-    const { currentIkigaiPhase, phaseAnswerCounts } = this.state;
-    
-    // FIX: Only count meaningful answers
-    // Check message length and that it's not just filler words
-    const trimmedMessage = userMessage.trim().toLowerCase();
-    const fillerResponses = ['ok', 'okay', 'yes', 'no', 'maybe', 'sure', 'i guess', 'i think so', 'not sure', 'idk'];
-    
-    const isMeaningful = trimmedMessage.length >= BrainDriveWhyDetector.MIN_ANSWER_LENGTH && 
-                         !fillerResponses.includes(trimmedMessage);
-    
-    if (!isMeaningful) {
-      console.log(`Answer too short or filler: "${userMessage}" - not counting`);
-      return; // Don't increment counter for non-meaningful responses
-    }
-    
-    let newCounts = { ...phaseAnswerCounts };
-    
-    switch (currentIkigaiPhase) {
-      case 'phase1_love': newCounts.love++; break;
-      case 'phase2_good_at': newCounts.goodAt++; break;
-      case 'phase3_world': newCounts.worldNeeds++; break;
-      case 'phase4_paid': newCounts.paidFor++; break;
-    }
-    
-    console.log(`Phase ${currentIkigaiPhase} answer count: ${JSON.stringify(newCounts)}`);
-    
-    this.setState({ phaseAnswerCounts: newCounts }, () => {
-      if (hasEnoughAnswers(newCounts, currentIkigaiPhase)) {
-        this.checkAndCompletePhase();
-      }
-    });
-  }
-
-  private async checkAndCompletePhase() {
-    const { currentIkigaiPhase, messages, selectedModel, phaseStorage, selectedWhyProfileId, whyProfiles } = this.state;
-    
-    if (!this.aiService || !selectedModel) return;
-    
-    const phaseMessages = messages.filter(m => m.mode === 'ikigai_builder' && m.phase === currentIkigaiPhase);
-    const whyProfile = selectedWhyProfileId ? whyProfiles.find(p => p.id === selectedWhyProfileId) : null;
-    
-    this.setState({ isLoading: true });
-    
-    try {
-      const summary = await this.aiService.summarizePhase(currentIkigaiPhase, phaseMessages, selectedModel);
-      let newStorage = { ...phaseStorage, whyProfileId: selectedWhyProfileId || undefined };
-      
-      if (currentIkigaiPhase === 'phase1_love') {
-        newStorage.phase1 = {
-          fullConversation: phaseMessages,
-          love: { bullets: summary.love?.bullets || [], quotes: summary.love?.quotes || [], summary: summary.love?.summary || '' },
-          keyInsights: summary.key_insights || [],
-          contextSummary: summary.context_summary || '',
-          completedAt: new Date().toISOString(),
-          exchangeCount: phaseMessages.filter(m => m.sender === 'user').length,
-          autoFilled: false
-        };
-        
-        // FIX: Check if Phase 2 can be auto-filled from Why Profile
-        const canAutoFillPhase2 = whyProfile && whyProfile.whatYouAreGoodAt.length >= MIN_ANSWERS_PER_PHASE;
-        
-        if (canAutoFillPhase2 && whyProfile) {
-          // Auto-fill Phase 2 and skip to Phase 3
-          newStorage.phase2 = {
-            fullConversation: [],
-            goodAt: { 
-              bullets: whyProfile.whatYouAreGoodAt, 
-              quotes: [], 
-              summary: `Auto-filled from Why Profile: ${whyProfile.name}` 
-            },
-            keyInsights: [],
-            contextSummary: '',
-            completedAt: new Date().toISOString(),
-            exchangeCount: 0,
-            autoFilled: true
-          };
-          
-          // Update auto-filled status
-          this.setState({ 
-            autoFilledPhases: { ...this.state.autoFilledPhases, phase2_good_at: true },
-            phaseAnswerCounts: { ...this.state.phaseAnswerCounts, goodAt: whyProfile.whatYouAreGoodAt.length }
-          });
-          
-          // Save and skip to Phase 3
-          await this.saveTempState(newStorage);
-          this.transitionToNextPhase('phase3_world', newStorage);
-        } else {
-          // Normal flow - go to Phase 2
-          await this.saveTempState(newStorage);
-          this.transitionToNextPhase('phase2_good_at', newStorage);
-        }
-        
-      } else if (currentIkigaiPhase === 'phase2_good_at') {
-        newStorage.phase2 = {
-          fullConversation: phaseMessages,
-          goodAt: { bullets: summary.good_at?.bullets || [], quotes: summary.good_at?.quotes || [], summary: summary.good_at?.summary || '' },
-          keyInsights: summary.key_insights || [],
-          contextSummary: summary.context_summary || '',
-          completedAt: new Date().toISOString(),
-          exchangeCount: phaseMessages.filter(m => m.sender === 'user').length,
-          autoFilled: false
-        };
-        // Save to temp state
-        await this.saveTempState(newStorage);
-        this.transitionToNextPhase('phase3_world', newStorage);
-        
-      } else if (currentIkigaiPhase === 'phase3_world') {
-        newStorage.phase3 = {
-          fullConversation: phaseMessages,
-          worldNeeds: { bullets: summary.world_needs?.bullets || [], quotes: summary.world_needs?.quotes || [], summary: summary.world_needs?.summary || '', whoToHelp: summary.world_needs?.who_to_help || [] },
-          keyInsights: summary.key_insights || [],
-          contextSummary: summary.context_summary || '',
-          completedAt: new Date().toISOString(),
-          exchangeCount: phaseMessages.filter(m => m.sender === 'user').length
-        };
-        // Save to temp state
-        await this.saveTempState(newStorage);
-        this.transitionToNextPhase('phase4_paid', newStorage);
-        
-      } else if (currentIkigaiPhase === 'phase4_paid') {
-        newStorage.phase4 = {
-          fullConversation: phaseMessages,
-          paidFor: {
-            bullets: [...(summary.paid_for?.current || []), ...(summary.paid_for?.potential || [])],
-            quotes: summary.paid_for?.quotes || [],
-            summary: summary.paid_for?.summary || '',
-            currentPaths: summary.paid_for?.current || [],
-            potentialPaths: summary.paid_for?.potential || [],
-            constraints: summary.paid_for?.constraints || []
-          },
-          keyInsights: summary.key_insights || [],
-          contextSummary: summary.context_summary || '',
-          completedAt: new Date().toISOString(),
-          exchangeCount: phaseMessages.filter(m => m.sender === 'user').length
-        };
-        // Save to temp state before computing overlaps
-        await this.saveTempState(newStorage);
-        await this.computeAndShowOverlaps(newStorage);
-      }
-      
-    } catch (error) {
-      console.error('Error completing phase:', error);
-      this.setState({ error: 'Error saving phase data. Please continue.', isLoading: false });
-    }
-  }
-
-  /**
-   * Save current phase data to temp state (via pluginState).
-   * This preserves FULL conversation data for later profile saving.
-   * 
-   * IMPORTANT: Saves ALL state needed to resume session:
-   * - sessionMode (why_finder/ikigai_builder/decision_helper)
-   * - currentIkigaiPhase (which phase we're on)
-   * - phaseStorage (all phase data including conversations)
-   * - messages (current conversation)
-   * - autoFilledPhases, phaseAnswerCounts, selectedWhyProfileId
-   */
-  private async saveTempState(storage: PhaseStorageData, currentMessages?: ChatMessageType[]) {
-    if (!this.aiService) return;
-    
-    try {
-      await this.aiService.saveTempState({
-        // Session mode and phase - CRITICAL for recovery
-        sessionMode: this.state.sessionMode,
-        currentIkigaiPhase: this.state.currentIkigaiPhase,
-        
-        // Phase storage (conversations, extracted data)
-        phaseStorage: storage,
-        
-        // Current messages in chat
-        messages: currentMessages || this.state.messages,
-        
-        // Counters and flags
-        autoFilledPhases: this.state.autoFilledPhases,
-        phaseAnswerCounts: this.state.phaseAnswerCounts,
-        selectedWhyProfileId: this.state.selectedWhyProfileId,
-        
-        lastUpdated: new Date().toISOString()
-      });
-      console.log('Temp state saved successfully');
-    } catch (error) {
-      console.error('Error saving temp state:', error);
-    }
-  }
-
-  /**
-   * Clear temp state after profile has been saved.
-   */
-  private async clearTempState() {
-    if (!this.aiService) return;
-    
-    try {
-      await this.aiService.clearTempState();
-      console.log('Temp state cleared');
-    } catch (error) {
-      console.error('Error clearing temp state:', error);
-    }
-  }
-
-  private transitionToNextPhase(nextPhase: IkigaiPhase, newStorage: PhaseStorageData) {
-    this.setState({
-      phaseStorage: newStorage,
-      currentIkigaiPhase: nextPhase,
-      messages: this.state.messages.filter(m => m.mode !== 'ikigai_builder'),
-      isLoading: false
-    }, () => {
-      this.sendIkigaiBuilderMessage(`START_PHASE_${nextPhase.toUpperCase()}`);
-    });
-  }
-
-  private async computeAndShowOverlaps(storageWithPhase4: PhaseStorageData) {
-    const { selectedModel, selectedWhyProfileId, whyProfiles, autoFilledPhases } = this.state;
-    
-    if (!this.aiService || !selectedModel) {
-      this.setState({ error: 'No model available to compute overlaps', isLoading: false });
-      return;
-    }
-    
-    const whyProfile = selectedWhyProfileId ? whyProfiles.find(p => p.id === selectedWhyProfileId) : null;
-    
-    const love = storageWithPhase4.phase1?.love.bullets || (autoFilledPhases.phase1_love && whyProfile ? whyProfile.whatYouLove : []);
-    const goodAt = storageWithPhase4.phase2?.goodAt.bullets || (autoFilledPhases.phase2_good_at && whyProfile ? whyProfile.whatYouAreGoodAt : []);
-    const worldNeeds = storageWithPhase4.phase3?.worldNeeds.bullets || [];
-    const paidFor = storageWithPhase4.phase4?.paidFor.bullets || [];
-    const whyStatement = whyProfile?.whyStatement || '';
-    
-    try {
-      const overlaps = await this.aiService.computeOverlaps(whyStatement, love, goodAt, worldNeeds, paidFor, selectedModel);
-      
-      if (overlaps) {
-        const finalStorage: PhaseStorageData = { ...storageWithPhase4, overlaps };
-        
-        // Save final state with overlaps
-        await this.saveTempState(finalStorage);
-        
-        this.setState({
-          phaseStorage: finalStorage,
-          currentIkigaiPhase: 'complete',
-          isIkigaiComplete: true,
-          messages: [],
-          isLoading: false
-        }, () => {
-          const completeMsg: ChatMessageType = {
-            id: generateId('msg'),
-            sender: 'coach',
-            content: IKIGAI_COMPLETE_MESSAGE + '\n\n' + this.generateIkigaiSummary(finalStorage),
-            timestamp: new Date().toISOString(),
-            phase: 'complete',
-            mode: 'ikigai_builder'
-          };
-          this.setState(prev => ({ messages: [...prev.messages, completeMsg] }));
-        });
-      } else {
-        // FIX: Handle null overlaps - show error and allow retry
-        console.error('computeOverlaps returned null');
-        this.setState({ 
-          error: 'Failed to compute Ikigai overlaps. Please try saving again.',
-          isLoading: false,
-          isIkigaiComplete: true,  // Still allow saving even without overlaps
-          currentIkigaiPhase: 'complete'
-        }, () => {
-          // Create overlaps with empty values so user can still save
-          const fallbackOverlaps = {
-            passion: { bullets: [], summary: 'Could not compute - please add manually' },
-            mission: { bullets: [], summary: 'Could not compute - please add manually' },
-            profession: { bullets: [], summary: 'Could not compute - please add manually' },
-            vocation: { bullets: [], summary: 'Could not compute - please add manually' },
-            computedAt: new Date().toISOString()
-          };
-          const finalStorage: PhaseStorageData = { ...storageWithPhase4, overlaps: fallbackOverlaps };
-          this.setState({ phaseStorage: finalStorage });
-        });
-      }
-    } catch (error) {
-      console.error('Error computing overlaps:', error);
-      this.setState({ error: 'Failed to compute overlaps. You can still save your profile.', isLoading: false });
-    }
-  }
-
-  private generateIkigaiSummary(storage: PhaseStorageData): string {
-    const love = storage.phase1?.love.bullets || [];
-    const goodAt = storage.phase2?.goodAt.bullets || [];
-    const worldNeeds = storage.phase3?.worldNeeds.bullets || [];
-    const paidFor = storage.phase4?.paidFor.bullets || [];
-    const overlaps = storage.overlaps;
-    
-    return `---
-
-**What You Love:** ${love.map(b => `• ${b}`).join('\n')}
-
-**What You're Good At:** ${goodAt.map(b => `• ${b}`).join('\n')}
-
-**What the World Needs:** ${worldNeeds.map(b => `• ${b}`).join('\n')}
-
-**What You Can Be Paid For:** ${paidFor.map(b => `• ${b}`).join('\n')}
-
----
-
-**Your Ikigai Overlaps:**
-🔥 **Passion**: ${overlaps?.passion.summary || '...'}
-🌍 **Mission**: ${overlaps?.mission.summary || '...'}
-💼 **Profession**: ${overlaps?.profession.summary || '...'}
-🎯 **Vocation**: ${overlaps?.vocation.summary || '...'}`;
-  }
-
-  // ===========================================================================
-  // DECISION HELPER
-  // ===========================================================================
-
-  private sendDecisionHelperMessage = async (userMessage: string) => {
-    const { selectedModel, selectedIkigaiProfileId, ikigaiProfiles, messages } = this.state;
-    
-    if (!this.aiService || !selectedModel) {
-      this.setState({ error: 'No model selected' });
-      return;
-    }
-
-    const profile = ikigaiProfiles.find(p => p.id === selectedIkigaiProfileId);
-    if (!profile) {
-      this.setState({ error: 'Could not load profile' });
-      return;
-    }
-
-    const isSpecialCommand = userMessage === 'START_DECISION_HELPER';
-    
-    if (!isSpecialCommand) {
-      const userMsg: ChatMessageType = { id: generateId('msg'), sender: 'user', content: userMessage, timestamp: new Date().toISOString(), mode: 'decision_helper' };
-      this.setState(prev => ({ messages: [...prev.messages, userMsg] }));
-    }
-
-    const coachMsgId = generateId('msg');
-    const coachMsg: ChatMessageType = {
-      id: coachMsgId,
-      sender: 'coach',
-      content: isSpecialCommand ? DECISION_HELPER_INTRO : '',
-      timestamp: new Date().toISOString(),
-      isStreaming: !isSpecialCommand,
-      mode: 'decision_helper'
-    };
-
-    this.setState(prev => ({ messages: [...prev.messages, coachMsg], isLoading: true, isStreaming: !isSpecialCommand, inputText: '' }));
-
-    if (isSpecialCommand) {
-      this.setState({ isLoading: false });
-      return;
-    }
-
-    this.abortController = new AbortController();
-
-    try {
-      const context = this.aiService.buildFullContext(messages.filter(m => m.mode === 'decision_helper'));
-
-      await this.aiService.sendToDecisionHelper(userMessage, profile, context, selectedModel,
-        (chunk: string) => {
-          this.setState(prev => ({ messages: prev.messages.map(m => m.id === coachMsgId ? { ...m, content: m.content + chunk } : m) }));
-        },
-        this.abortController
-      );
-
-      this.setState(prev => ({
-        messages: prev.messages.map(m => m.id === coachMsgId ? { ...m, isStreaming: false } : m),
-        isLoading: false,
-        isStreaming: false
-      }));
-
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        this.setState(prev => ({
-          messages: prev.messages.map(m => m.id === coachMsgId ? { ...m, isStreaming: false, content: m.content + ' [Stopped]' } : m),
-          isLoading: false,
-          isStreaming: false
-        }));
-      } else {
-        this.setState({ error: `Error: ${error instanceof Error ? error.message : 'Unknown error'}`, isLoading: false, isStreaming: false });
-      }
-    }
-  };
-
-  // ===========================================================================
-  // MODE SWITCHING
-  // ===========================================================================
-
-  private handleStartIkigaiBuilder = () => {
-    const { whyProfiles, selectedWhyProfileId } = this.state;
-    
-    console.log('Starting Ikigai Builder...');
-    console.log('Why profiles available:', whyProfiles.length);
-    console.log('Selected Why Profile ID:', selectedWhyProfileId);
-    
+  // Mode switching handlers
+  const handleStartIkigaiBuilder = useCallback(() => {
     if (whyProfiles.length === 0) {
-      console.warn('No Why profiles found');
-      // Show error as a coach message for better visibility
-      const errorMsg: ChatMessageType = {
+      const errorMsg: ChatMessage = {
         id: generateId('msg'),
         sender: 'coach',
         content: IKIGAI_REQUIRES_WHY_PROFILE,
         timestamp: new Date().toISOString(),
-        mode: 'why_finder'
+        mode: 'why_finder',
       };
-      this.setState({ 
-        error: 'No saved Why Profile found. Complete a Why Discovery first!',
-        messages: [...this.state.messages, errorMsg],
-        showBuildIkigaiPrompt: false
-      });
+      setError('No saved Why Profile found. Complete a Why Discovery first!');
+      setMessages(prev => [...prev, errorMsg]);
+      setShowBuildIkigaiPrompt(false);
       return;
     }
-    
+
     if (!selectedWhyProfileId) {
-      console.warn('No Why profile selected');
-      // Show error as a coach message for better visibility
-      const selectMsg: ChatMessageType = {
+      const selectMsg: ChatMessage = {
         id: generateId('msg'),
         sender: 'coach',
         content: IKIGAI_SELECT_WHY_PROFILE,
         timestamp: new Date().toISOString(),
-        mode: 'why_finder'
+        mode: 'why_finder',
       };
-      this.setState({ 
-        error: 'Please select a Why Profile from the dropdown first.',
-        messages: [...this.state.messages, selectMsg],
-        showBuildIkigaiPrompt: false
-      });
+      setError('Please select a Why Profile from the dropdown first.');
+      setMessages(prev => [...prev, selectMsg]);
+      setShowBuildIkigaiPrompt(false);
       return;
     }
-    
+
     const whyProfile = whyProfiles.find(p => p.id === selectedWhyProfileId);
     if (!whyProfile) {
-      console.warn('Selected Why profile not found in list');
-      this.setState({ error: 'Selected Why Profile not found. Please select another one.' });
+      setError('Selected Why Profile not found. Please select another one.');
       return;
     }
-    
-    console.log('Using Why Profile:', whyProfile.name);
-    
+
     // Analyze Why profile
     const loveCount = whyProfile.whatYouLove.length;
     const goodAtCount = whyProfile.whatYouAreGoodAt.length;
     const hasEnoughLove = loveCount >= MIN_ANSWERS_PER_PHASE;
     const hasEnoughGoodAt = goodAtCount >= MIN_ANSWERS_PER_PHASE;
-    
-    // Show analysis message
+
     const analysisResult = getIkigaiAnalysisResult(whyProfile, loveCount, goodAtCount);
-    const analysisMsg: ChatMessageType = {
+    const analysisMsg: ChatMessage = {
       id: generateId('msg'),
       sender: 'coach',
       content: analysisResult,
       timestamp: new Date().toISOString(),
-      mode: 'ikigai_builder'
+      mode: 'ikigai_builder',
     };
-    
-    // Determine starting phase and auto-fill
+
     let startPhase: IkigaiPhase;
     let newCounts = { ...INITIAL_PHASE_COUNTS };
     let newAutoFilled = { ...INITIAL_AUTO_FILLED };
     let newStorage = createEmptyPhaseStorage();
     newStorage.whyProfileId = selectedWhyProfileId;
-    
+
     if (hasEnoughLove && hasEnoughGoodAt) {
-      // Both satisfied - skip to Phase 3
       startPhase = 'phase3_world';
       newCounts = { love: loveCount, goodAt: goodAtCount, worldNeeds: 0, paidFor: 0 };
       newAutoFilled = { phase1_love: true, phase2_good_at: true };
-      
       newStorage.phase1 = {
         fullConversation: [],
         love: { bullets: whyProfile.whatYouLove, quotes: [], summary: `Auto-filled from Why Profile: ${whyProfile.name}` },
@@ -1312,7 +364,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
         contextSummary: '',
         completedAt: new Date().toISOString(),
         exchangeCount: 0,
-        autoFilled: true
+        autoFilled: true,
       };
       newStorage.phase2 = {
         fullConversation: [],
@@ -1321,15 +373,12 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
         contextSummary: '',
         completedAt: new Date().toISOString(),
         exchangeCount: 0,
-        autoFilled: true
+        autoFilled: true,
       };
-      
     } else if (hasEnoughLove) {
-      // Only love satisfied - skip Phase 1
       startPhase = 'phase2_good_at';
       newCounts = { love: loveCount, goodAt: goodAtCount, worldNeeds: 0, paidFor: 0 };
       newAutoFilled = { phase1_love: true, phase2_good_at: false };
-      
       newStorage.phase1 = {
         fullConversation: [],
         love: { bullets: whyProfile.whatYouLove, quotes: [], summary: `Auto-filled from Why Profile: ${whyProfile.name}` },
@@ -1337,434 +386,195 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
         contextSummary: '',
         completedAt: new Date().toISOString(),
         exchangeCount: 0,
-        autoFilled: true
+        autoFilled: true,
       };
-      
-    } else if (hasEnoughGoodAt) {
-      // Only good at satisfied - start with Phase 1, but mark goodAt
-      startPhase = 'phase1_love';
-      newCounts = { love: loveCount, goodAt: goodAtCount, worldNeeds: 0, paidFor: 0 };
-      newAutoFilled = { phase1_love: false, phase2_good_at: false }; // Will auto-fill phase2 when we get there
-      
     } else {
-      // Neither satisfied - start from Phase 1
       startPhase = 'phase1_love';
       newCounts = { love: loveCount, goodAt: goodAtCount, worldNeeds: 0, paidFor: 0 };
     }
-    
-    this.setState({
-      sessionMode: 'ikigai_builder',
-      currentIkigaiPhase: startPhase,
-      showBuildIkigaiPrompt: false,
-      showSaveWhyPrompt: false,
-      messages: [analysisMsg],
-      phaseStorage: newStorage,
-      phaseAnswerCounts: newCounts,
-      autoFilledPhases: newAutoFilled
-    }, () => {
-      setTimeout(() => {
-        this.sendIkigaiBuilderMessage(`START_PHASE_${startPhase.toUpperCase()}`);
-      }, 500);
-    });
-  };
 
-  private handleStartDecisionHelper = () => {
-    const { ikigaiProfiles, selectedIkigaiProfileId } = this.state;
-    
-    console.log('Starting Decision Helper...');
-    console.log('Ikigai profiles available:', ikigaiProfiles.length);
-    console.log('Selected Ikigai Profile ID:', selectedIkigaiProfileId);
-    
+    setSessionMode('ikigai_builder');
+    setCurrentIkigaiPhase(startPhase);
+    setShowBuildIkigaiPrompt(false);
+    setShowSaveWhyPrompt(false);
+    setMessages([analysisMsg]);
+    setPhaseStorage(newStorage);
+    setPhaseAnswerCounts(newCounts);
+    setAutoFilledPhases(newAutoFilled);
+
+    setTimeout(() => {
+      sendIkigaiBuilderMessage(`START_PHASE_${startPhase.toUpperCase()}`);
+    }, 500);
+  }, [whyProfiles, selectedWhyProfileId, sendIkigaiBuilderMessage]);
+
+  const handleStartDecisionHelper = useCallback(() => {
     if (ikigaiProfiles.length === 0) {
-      console.warn('No Ikigai profiles found');
-      // Show error as a coach message for better visibility
-      const errorMsg: ChatMessageType = {
+      const errorMsg: ChatMessage = {
         id: generateId('msg'),
         sender: 'coach',
         content: NO_IKIGAI_PROFILE_MESSAGE,
         timestamp: new Date().toISOString(),
-        mode: 'why_finder'
+        mode: 'why_finder',
       };
-      this.setState({ 
-        error: 'No saved Ikigai Profile found. Complete Ikigai Builder first!',
-        messages: [...this.state.messages, errorMsg]
-      });
+      setError('No saved Ikigai Profile found. Complete Ikigai Builder first!');
+      setMessages(prev => [...prev, errorMsg]);
       return;
     }
-    
+
     if (!selectedIkigaiProfileId) {
-      console.warn('No Ikigai profile selected');
-      this.setState({ 
-        error: 'Please select an Ikigai profile from the dropdown first.' 
-      });
+      setError('Please select an Ikigai profile from the dropdown first.');
       return;
     }
-    
+
     const profile = ikigaiProfiles.find(p => p.id === selectedIkigaiProfileId);
     if (!profile) {
-      console.warn('Selected Ikigai profile not found');
-      this.setState({ error: 'Selected Ikigai profile not found. Please select another one.' });
+      setError('Selected Ikigai profile not found. Please select another one.');
       return;
     }
-    
-    console.log('Using Ikigai Profile:', profile.name);
-    
-    this.setState({ sessionMode: 'decision_helper', messages: [], error: '' }, () => {
-      this.sendDecisionHelperMessage('START_DECISION_HELPER');
-    });
-  };
 
-  private handleBackToWhyFinder = async () => {
-    // FIX: Clear temp state when starting new session
-    await this.clearTempState();
-    
-    this.setState({
-      sessionMode: 'why_finder',
-      messages: [],
-      currentPhase: 'intro',
-      sessionData: { ...INITIAL_SESSION_DATA },
-      showBuildIkigaiPrompt: false,
-      showSaveWhyPrompt: false,
-      whyFinderExchangeCount: 0,
-      phaseStorage: createEmptyPhaseStorage(),
-      phaseAnswerCounts: { ...INITIAL_PHASE_COUNTS },
-      autoFilledPhases: { ...INITIAL_AUTO_FILLED },
-      isIkigaiComplete: false
-    }, () => this.sendCoachMessage('START_SESSION'));
-  };
+    setSessionMode('decision_helper');
+    setMessages([]);
+    setError('');
+    setTimeout(() => sendDecisionHelperMessage('START_DECISION_HELPER'), 100);
+  }, [ikigaiProfiles, selectedIkigaiProfileId, sendDecisionHelperMessage]);
 
-  private handleWhyProfileSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    this.setState({ selectedWhyProfileId: e.target.value || null });
-  };
+  const handleBackToWhyFinder = useCallback(async () => {
+    await clearTempState();
+    setSessionMode('why_finder');
+    setMessages([]);
+    setCurrentPhase('intro');
+    setSessionData({ ...INITIAL_SESSION_DATA });
+    setShowBuildIkigaiPrompt(false);
+    setShowSaveWhyPrompt(false);
+    setWhyFinderExchangeCount(0);
+    setPhaseStorage(createEmptyPhaseStorage());
+    setPhaseAnswerCounts({ ...INITIAL_PHASE_COUNTS });
+    setAutoFilledPhases({ ...INITIAL_AUTO_FILLED });
+    setIsIkigaiComplete(false);
+    setTimeout(() => sendCoachMessage('START_SESSION'), 100);
+  }, [clearTempState, sendCoachMessage]);
 
-  private handleIkigaiProfileSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    this.setState({ selectedIkigaiProfileId: e.target.value || null });
-  };
+  // Render
+  const isLoadingState = isInitializing || isLoadingModels;
+  const noModels = !isLoadingState && models.length === 0;
 
-  private handleSaveIkigaiProfile = async () => {
-    const { phaseStorage, profileName, selectedWhyProfileId, whyProfiles, autoFilledPhases, isLoading } = this.state;
-    
-    // Prevent double-clicks
-    if (isLoading) return;
-    
-    if (!this.aiService) {
-      this.setState({ error: 'Service not initialized. Please refresh the page.' });
-      return;
-    }
-    
-    if (!profileName.trim()) {
-      this.setState({ error: 'Please enter a name for your Ikigai profile' });
-      return;
-    }
-    
-    // Set loading immediately to disable button
-    this.setState({ isLoading: true, error: '' });
-    
-    const whyProfile = selectedWhyProfileId ? whyProfiles.find(p => p.id === selectedWhyProfileId) : null;
-    
-    try {
-      console.log('Saving lean Ikigai profile:', profileName.trim());
-      
-      // Extract key patterns from all phases
-      const keyPatterns = this.extractKeyPatterns(phaseStorage);
-      
-      // Create LEAN profile - no conversation archive, just summaries
-      const profile: IkigaiProfileCreate = {
-        name: profileName.trim(),
-        sourceWhyProfileId: selectedWhyProfileId || undefined,
-        whyStatement: whyProfile?.whyStatement || '',
-        love: {
-          bullets: (phaseStorage.phase1?.love.bullets || whyProfile?.whatYouLove || []).slice(0, 5),
-          summary: (phaseStorage.phase1?.love.summary || '').substring(0, 200)
-        },
-        goodAt: {
-          bullets: (phaseStorage.phase2?.goodAt.bullets || whyProfile?.whatYouAreGoodAt || []).slice(0, 5),
-          summary: (phaseStorage.phase2?.goodAt.summary || '').substring(0, 200)
-        },
-        worldNeeds: {
-          bullets: (phaseStorage.phase3?.worldNeeds.bullets || []).slice(0, 5),
-          summary: (phaseStorage.phase3?.worldNeeds.summary || '').substring(0, 200)
-        },
-        paidFor: {
-          bullets: (phaseStorage.phase4?.paidFor.bullets || []).slice(0, 5),
-          summary: (phaseStorage.phase4?.paidFor.summary || '').substring(0, 200)
-        },
-        overlaps: {
-          passion: { 
-            bullets: (phaseStorage.overlaps?.passion.bullets || []).slice(0, 3), 
-            summary: (phaseStorage.overlaps?.passion.summary || '').substring(0, 200) 
-          },
-          mission: { 
-            bullets: (phaseStorage.overlaps?.mission.bullets || []).slice(0, 3), 
-            summary: (phaseStorage.overlaps?.mission.summary || '').substring(0, 200) 
-          },
-          profession: { 
-            bullets: (phaseStorage.overlaps?.profession.bullets || []).slice(0, 3), 
-            summary: (phaseStorage.overlaps?.profession.summary || '').substring(0, 200) 
-          },
-          vocation: { 
-            bullets: (phaseStorage.overlaps?.vocation.bullets || []).slice(0, 3), 
-            summary: (phaseStorage.overlaps?.vocation.summary || '').substring(0, 200) 
-          }
-        },
-        keyPatterns: keyPatterns.slice(0, 5),
-        autoFilledPhases: autoFilledPhases
-      };
-      
-      const savedProfile = await this.aiService.createIkigaiProfile(profile);
-      
-      if (savedProfile) {
-        console.log('Ikigai profile saved successfully:', savedProfile.id);
-        const ikigaiProfiles = await this.aiService.loadIkigaiProfiles();
-        
-        const confirmMsg: ChatMessageType = {
-          id: generateId('msg'),
-          sender: 'coach',
-          content: `✅ **Profile "${savedProfile.name}" saved!**\n\nYou can now use the **Decision Helper** to think through decisions!\n\nSelect your profile from the dropdown and click "Decision Helper" to get started.`,
-          timestamp: new Date().toISOString(),
-          phase: 'complete',
-          mode: 'ikigai_builder'
-        };
-        
-        // Clear temp state after successful save
-        await this.clearTempState();
-        
-        this.setState({
-          ikigaiProfiles,
-          selectedIkigaiProfileId: savedProfile.id,
-          phaseStorage: createEmptyPhaseStorage(),
-          isIkigaiComplete: false,
-          profileName: '',
-          messages: [...this.state.messages, confirmMsg],
-          isLoading: false,
-          error: ''
-        });
-      } else {
-        throw new Error('Profile was not returned after save');
-      }
-    } catch (error) {
-      console.error('Error saving Ikigai profile:', error);
-      this.setState({ 
-        error: `Failed to save Ikigai profile: ${error instanceof Error ? error.message : 'Unknown error'}`,
-        isLoading: false 
-      });
-    }
-  };
-  
-  // Helper: Extract key patterns from phase storage
-  private extractKeyPatterns(storage: PhaseStorageData): string[] {
-    const patterns: string[] = [];
-    
-    // Collect key insights from each phase
-    if (storage.phase1?.keyInsights) patterns.push(...storage.phase1.keyInsights);
-    if (storage.phase2?.keyInsights) patterns.push(...storage.phase2.keyInsights);
-    if (storage.phase3?.keyInsights) patterns.push(...storage.phase3.keyInsights);
-    if (storage.phase4?.keyInsights) patterns.push(...storage.phase4.keyInsights);
-    
-    // Deduplicate and limit
-    return [...new Set(patterns)].slice(0, 5);
-  }
+  return (
+    <div className={`why-detector ${currentTheme === 'dark' ? 'dark-theme' : ''}`}>
+      {error && (
+        <div className="error-banner">
+          <span>⚠️ {error}</span>
+          <button className="error-dismiss" onClick={dismissError}>×</button>
+        </div>
+      )}
 
-  // ===========================================================================
-  // EVENT HANDLERS
-  // ===========================================================================
-
-  private handleSendMessage = () => {
-    const { inputText, isLoading } = this.state;
-    if (!inputText.trim() || isLoading) return;
-    this.sendCoachMessage(inputText.trim());
-  };
-
-  private handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      this.handleSendMessage();
-    }
-  };
-
-  private handleStopGeneration = () => {
-    if (this.abortController) this.abortController.abort();
-  };
-
-  private handleModelSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const model = this.state.models.find(m => m.name === e.target.value);
-    if (model) this.setState({ selectedModel: model });
-  };
-
-  private dismissError = () => this.setState({ error: '' });
-
-  // ===========================================================================
-  // RENDER METHODS
-  // ===========================================================================
-
-  private renderPhaseTracker() {
-    const { sessionMode, whyFinderExchangeCount, currentIkigaiPhase, autoFilledPhases, phaseAnswerCounts } = this.state;
-
-    return (
-      <PhaseTracker
-        sessionMode={sessionMode}
-        whyFinderExchangeCount={whyFinderExchangeCount}
-        currentIkigaiPhase={currentIkigaiPhase}
-        autoFilledPhases={autoFilledPhases}
-        phaseAnswerCounts={phaseAnswerCounts}
-      />
-    );
-  }
-
-  private renderHeader() {
-    const {
-      models,
-      selectedModel,
-      isLoadingModels,
-      sessionMode,
-      whyProfiles,
-      selectedWhyProfileId,
-      ikigaiProfiles,
-      selectedIkigaiProfileId,
-    } = this.state;
-
-    return (
-      <SessionHeader
-        sessionMode={sessionMode}
-        models={models}
-        selectedModel={selectedModel}
-        isLoadingModels={isLoadingModels}
-        whyProfiles={whyProfiles}
-        selectedWhyProfileId={selectedWhyProfileId}
-        ikigaiProfiles={ikigaiProfiles}
-        selectedIkigaiProfileId={selectedIkigaiProfileId}
-        onBackToWhyFinder={this.handleBackToWhyFinder}
-        onWhyProfileSelect={this.handleWhyProfileSelect}
-        onIkigaiProfileSelect={this.handleIkigaiProfileSelect}
-        onStartIkigaiBuilder={this.handleStartIkigaiBuilder}
-        onStartDecisionHelper={this.handleStartDecisionHelper}
-        onModelSelect={this.handleModelSelect}
-      />
-    );
-  }
-
-  private renderMessages() {
-    const { messages, showBuildIkigaiPrompt, showSaveWhyPrompt, currentIkigaiPhase, isIkigaiComplete, profileName, whyProfileName, isLoading } = this.state;
-
-    return (
-      <div className="why-chat">
-        {messages.map(msg => (
-          <ChatMessage
-            key={msg.id}
-            id={msg.id}
-            sender={msg.sender}
-            content={msg.content}
-            isStreaming={msg.isStreaming}
+      {isLoadingState ? (
+        <div className="loading-container">
+          <div className="loading-spinner" />
+          <p>Loading models...</p>
+        </div>
+      ) : noModels ? (
+        <div className="loading-container">
+          <p>⚠️ No AI models available. Please configure a model provider in Settings.</p>
+        </div>
+      ) : (
+        <div className="why-session">
+          <SessionHeader
+            sessionMode={sessionMode}
+            models={models}
+            selectedModel={selectedModel}
+            isLoadingModels={isLoadingModels}
+            whyProfiles={whyProfiles}
+            selectedWhyProfileId={selectedWhyProfileId}
+            ikigaiProfiles={ikigaiProfiles}
+            selectedIkigaiProfileId={selectedIkigaiProfileId}
+            onBackToWhyFinder={handleBackToWhyFinder}
+            onWhyProfileSelect={handleWhyProfileSelect}
+            onIkigaiProfileSelect={handleIkigaiProfileSelect}
+            onStartIkigaiBuilder={handleStartIkigaiBuilder}
+            onStartDecisionHelper={handleStartDecisionHelper}
+            onModelSelect={handleModelSelect}
           />
-        ))}
 
-        {showSaveWhyPrompt && (
-          <ProfileSaveCard
-            type="why"
-            profileName={whyProfileName}
+          <PhaseTracker
+            sessionMode={sessionMode}
+            whyFinderExchangeCount={whyFinderExchangeCount}
+            currentIkigaiPhase={currentIkigaiPhase}
+            autoFilledPhases={autoFilledPhases}
+            phaseAnswerCounts={phaseAnswerCounts}
+          />
+
+          <div className="why-chat">
+            {messages.map(msg => (
+              <ChatMessageComponent
+                key={msg.id}
+                id={msg.id}
+                sender={msg.sender}
+                content={msg.content}
+                isStreaming={msg.isStreaming}
+              />
+            ))}
+
+            {showSaveWhyPrompt && (
+              <ProfileSaveCard
+                type="why"
+                profileName={whyProfileName}
+                isLoading={isLoading}
+                onNameChange={setWhyProfileName}
+                onSave={handleSaveWhyProfile}
+                onSkip={handleSkipSaveWhy}
+                savePromptText={WHY_COMPLETE_SAVE_PROMPT}
+              />
+            )}
+
+            {showBuildIkigaiPrompt && (
+              <div className="ikigai-prompt-container">
+                <div className="ikigai-prompt themed">
+                  <p>Ready to build your Ikigai profile?</p>
+                  <button
+                    className="btn-build-ikigai themed"
+                    onClick={handleStartIkigaiBuilder}
+                    disabled={whyProfiles.length === 0}
+                  >
+                    🎯 Build Ikigai Profile
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isIkigaiComplete && currentIkigaiPhase === 'complete' && (
+              <ProfileSaveCard
+                type="ikigai"
+                profileName={profileName}
+                isLoading={isLoading}
+                onNameChange={setProfileName}
+                onSave={handleSaveIkigaiProfile}
+              />
+            )}
+
+            <div ref={chatEndRef} />
+          </div>
+
+          <ChatInput
+            ref={inputRef}
+            inputText={inputText}
             isLoading={isLoading}
-            onNameChange={(value) => this.setState({ whyProfileName: value })}
-            onSave={this.handleSaveWhyProfile}
-            onSkip={this.handleSkipSaveWhy}
-            savePromptText={WHY_COMPLETE_SAVE_PROMPT}
+            isStreaming={isStreaming}
+            sessionMode={sessionMode}
+            currentPhase={currentPhase}
+            currentIkigaiPhase={currentIkigaiPhase}
+            whyFinderExchangeCount={whyFinderExchangeCount}
+            phaseAnswerCounts={phaseAnswerCounts}
+            isIkigaiComplete={isIkigaiComplete}
+            showSaveWhyPrompt={showSaveWhyPrompt}
+            onInputChange={setInputText}
+            onSend={handleSendMessage}
+            onStop={stopGeneration}
+            onKeyPress={handleKeyPress}
           />
-        )}
-
-        {showBuildIkigaiPrompt && (
-          <div className="ikigai-prompt-container">
-            <div className="ikigai-prompt themed">
-              <p>Ready to build your Ikigai profile?</p>
-              <button className="btn-build-ikigai themed" onClick={this.handleStartIkigaiBuilder} disabled={this.state.whyProfiles.length === 0}>
-                🎯 Build Ikigai Profile
-              </button>
-            </div>
-          </div>
-        )}
-
-        {isIkigaiComplete && currentIkigaiPhase === 'complete' && (
-          <ProfileSaveCard
-            type="ikigai"
-            profileName={profileName}
-            isLoading={isLoading}
-            onNameChange={(value) => this.setState({ profileName: value })}
-            onSave={this.handleSaveIkigaiProfile}
-          />
-        )}
-
-        <div ref={this.chatEndRef} />
-      </div>
-    );
-  }
-
-  private renderInput() {
-    const {
-      inputText,
-      isLoading,
-      isStreaming,
-      currentPhase,
-      sessionMode,
-      currentIkigaiPhase,
-      whyFinderExchangeCount,
-      phaseAnswerCounts,
-      isIkigaiComplete,
-      showSaveWhyPrompt,
-    } = this.state;
-
-    return (
-      <ChatInput
-        ref={this.inputRef}
-        inputText={inputText}
-        isLoading={isLoading}
-        isStreaming={isStreaming}
-        sessionMode={sessionMode}
-        currentPhase={currentPhase}
-        currentIkigaiPhase={currentIkigaiPhase}
-        whyFinderExchangeCount={whyFinderExchangeCount}
-        phaseAnswerCounts={phaseAnswerCounts}
-        isIkigaiComplete={isIkigaiComplete}
-        showSaveWhyPrompt={showSaveWhyPrompt}
-        onInputChange={(value) => this.setState({ inputText: value })}
-        onSend={this.handleSendMessage}
-        onStop={this.handleStopGeneration}
-        onKeyPress={this.handleKeyPress}
-      />
-    );
-  }
-
-  render() {
-    const { currentTheme, isInitializing, isLoadingModels, error, models } = this.state;
-    const isLoading = isInitializing || isLoadingModels;
-    const noModels = !isLoading && models.length === 0;
-
-    return (
-      <div className={`why-detector ${currentTheme === 'dark' ? 'dark-theme' : ''}`}>
-        {error && (
-          <div className="error-banner">
-            <span>⚠️ {error}</span>
-            <button className="error-dismiss" onClick={this.dismissError}>×</button>
-          </div>
-        )}
-
-        {isLoading ? (
-          <div className="loading-container">
-            <div className="loading-spinner" />
-            <p>Loading models...</p>
-          </div>
-        ) : noModels ? (
-          <div className="loading-container">
-            <p>⚠️ No AI models available. Please configure a model provider in Settings.</p>
-          </div>
-        ) : (
-          <div className="why-session">
-            {this.renderHeader()}
-            {this.renderPhaseTracker()}
-            {this.renderMessages()}
-            {this.renderInput()}
-          </div>
-        )}
-      </div>
-    );
-  }
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default BrainDriveWhyDetector;
