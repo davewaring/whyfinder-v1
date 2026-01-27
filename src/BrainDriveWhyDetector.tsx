@@ -5,14 +5,12 @@
  */
 
 import React, { Component } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 
 import './BrainDriveWhyDetector.css';
 import {
   BrainDriveWhyDetectorProps,
   BrainDriveWhyDetectorState,
-  ChatMessage,
+  ChatMessage as ChatMessageType,
   IkigaiPhase,
   IkigaiProfileCreate,
   WhyProfile,
@@ -24,10 +22,16 @@ import {
   INITIAL_AUTO_FILLED,
   WHY_FINDER_TOTAL_EXCHANGES,
   MIN_ANSWERS_PER_PHASE,
-  IKIGAI_PHASE_ORDER,
-  IKIGAI_PHASE_LABELS,
   hasEnoughAnswers,
 } from './types';
+
+import {
+  ChatMessage,
+  PhaseTracker,
+  ChatInput,
+  ProfileSaveCard,
+  SessionHeader,
+} from './components';
 
 import { AIService } from './services';
 import {
@@ -259,7 +263,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     let newExchangeCount = whyFinderExchangeCount;
     
     // Create user message object (will be added to state AND context)
-    let userMsg: ChatMessage | null = null;
+    let userMsg: ChatMessageType | null = null;
     if (!isSpecialCommand) {
       newExchangeCount = whyFinderExchangeCount + 1;
       userMsg = {
@@ -273,7 +277,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     }
 
     const coachMsgId = generateId('msg');
-    const coachMsg: ChatMessage = {
+    const coachMsg: ChatMessageType = {
       id: coachMsgId,
       sender: 'coach',
       content: userMessage === 'START_SESSION' ? INITIAL_GREETING : '',
@@ -572,7 +576,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
       
       const whyProfiles = await this.aiService.loadWhyProfiles();
       
-      const confirmMsg: ChatMessage = {
+      const confirmMsg: ChatMessageType = {
         id: generateId('msg'),
         sender: 'coach',
         content: WHY_SAVED_PROCEED_PROMPT,
@@ -683,7 +687,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     
     if (isPhaseStart) {
       const phaseIntro = this.getIkigaiPhaseIntroMessage(currentIkigaiPhase);
-      const introMsg: ChatMessage = {
+      const introMsg: ChatMessageType = {
         id: generateId('msg'),
         sender: 'coach',
         content: phaseIntro,
@@ -699,7 +703,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     const currentMessages = this.state.messages;
     
     // Create user message
-    const userMsg: ChatMessage = {
+    const userMsg: ChatMessageType = {
       id: generateId('msg'),
       sender: 'user',
       content: userMessage,
@@ -710,7 +714,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     
     // Create placeholder for coach response
     const coachMsgId = generateId('msg');
-    const coachMsg: ChatMessage = {
+    const coachMsg: ChatMessageType = {
       id: coachMsgId,
       sender: 'coach',
       content: '',
@@ -752,7 +756,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
       console.log(`[IKIGAI] *** Phase ${currentIkigaiPhase} complete with 3rd answer - skipping coach, moving to next phase ***`);
       
       // Add user message + a "processing" message to show loading state
-      const processingMsg: ChatMessage = {
+      const processingMsg: ChatMessageType = {
         id: generateId('msg'),
         sender: 'coach',
         content: '✅ Got it! Processing your answers and preparing the next phase...',
@@ -995,7 +999,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
    * - messages (current conversation)
    * - autoFilledPhases, phaseAnswerCounts, selectedWhyProfileId
    */
-  private async saveTempState(storage: PhaseStorageData, currentMessages?: ChatMessage[]) {
+  private async saveTempState(storage: PhaseStorageData, currentMessages?: ChatMessageType[]) {
     if (!this.aiService) return;
     
     try {
@@ -1080,7 +1084,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
           messages: [],
           isLoading: false
         }, () => {
-          const completeMsg: ChatMessage = {
+          const completeMsg: ChatMessageType = {
             id: generateId('msg'),
             sender: 'coach',
             content: IKIGAI_COMPLETE_MESSAGE + '\n\n' + this.generateIkigaiSummary(finalStorage),
@@ -1164,12 +1168,12 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     const isSpecialCommand = userMessage === 'START_DECISION_HELPER';
     
     if (!isSpecialCommand) {
-      const userMsg: ChatMessage = { id: generateId('msg'), sender: 'user', content: userMessage, timestamp: new Date().toISOString(), mode: 'decision_helper' };
+      const userMsg: ChatMessageType = { id: generateId('msg'), sender: 'user', content: userMessage, timestamp: new Date().toISOString(), mode: 'decision_helper' };
       this.setState(prev => ({ messages: [...prev.messages, userMsg] }));
     }
 
     const coachMsgId = generateId('msg');
-    const coachMsg: ChatMessage = {
+    const coachMsg: ChatMessageType = {
       id: coachMsgId,
       sender: 'coach',
       content: isSpecialCommand ? DECISION_HELPER_INTRO : '',
@@ -1230,7 +1234,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     if (whyProfiles.length === 0) {
       console.warn('No Why profiles found');
       // Show error as a coach message for better visibility
-      const errorMsg: ChatMessage = {
+      const errorMsg: ChatMessageType = {
         id: generateId('msg'),
         sender: 'coach',
         content: IKIGAI_REQUIRES_WHY_PROFILE,
@@ -1248,7 +1252,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     if (!selectedWhyProfileId) {
       console.warn('No Why profile selected');
       // Show error as a coach message for better visibility
-      const selectMsg: ChatMessage = {
+      const selectMsg: ChatMessageType = {
         id: generateId('msg'),
         sender: 'coach',
         content: IKIGAI_SELECT_WHY_PROFILE,
@@ -1280,7 +1284,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     
     // Show analysis message
     const analysisResult = getIkigaiAnalysisResult(whyProfile, loveCount, goodAtCount);
-    const analysisMsg: ChatMessage = {
+    const analysisMsg: ChatMessageType = {
       id: generateId('msg'),
       sender: 'coach',
       content: analysisResult,
@@ -1374,7 +1378,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     if (ikigaiProfiles.length === 0) {
       console.warn('No Ikigai profiles found');
       // Show error as a coach message for better visibility
-      const errorMsg: ChatMessage = {
+      const errorMsg: ChatMessageType = {
         id: generateId('msg'),
         sender: 'coach',
         content: NO_IKIGAI_PROFILE_MESSAGE,
@@ -1513,7 +1517,7 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
         console.log('Ikigai profile saved successfully:', savedProfile.id);
         const ikigaiProfiles = await this.aiService.loadIkigaiProfiles();
         
-        const confirmMsg: ChatMessage = {
+        const confirmMsg: ChatMessageType = {
           id: generateId('msg'),
           sender: 'coach',
           content: `✅ **Profile "${savedProfile.name}" saved!**\n\nYou can now use the **Decision Helper** to think through decisions!\n\nSelect your profile from the dropdown and click "Decision Helper" to get started.`,
@@ -1595,149 +1599,47 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
 
   private renderPhaseTracker() {
     const { sessionMode, whyFinderExchangeCount, currentIkigaiPhase, autoFilledPhases, phaseAnswerCounts } = this.state;
-    
-    if (sessionMode === 'why_finder') {
-      const dots = [];
-      for (let i = 0; i < WHY_FINDER_TOTAL_EXCHANGES; i++) {
-        const isComplete = i < whyFinderExchangeCount;
-        const isCurrent = i === whyFinderExchangeCount;
-        dots.push(
-          <div key={i} className={`phase-dot ${isComplete ? 'complete' : ''} ${isCurrent ? 'current' : ''}`} title={`Exchange ${i + 1}/${WHY_FINDER_TOTAL_EXCHANGES}`} />
-        );
-      }
-      return (
-        <div className="phase-tracker why-finder-tracker">
-          <span className="tracker-label">Progress:</span>
-          <div className="phase-dots">{dots}</div>
-          <span className="tracker-count">{whyFinderExchangeCount}/{WHY_FINDER_TOTAL_EXCHANGES}</span>
-        </div>
-      );
-    }
-    
-    if (sessionMode === 'ikigai_builder') {
-      const phaseIndex = IKIGAI_PHASE_ORDER.indexOf(currentIkigaiPhase);
-      
-      // 4 dots for 4 phases
-      const dots = IKIGAI_PHASE_ORDER.slice(0, 4).map((phase, i) => {
-        const isComplete = i < phaseIndex || currentIkigaiPhase === 'complete';
-        const isCurrent = phase === currentIkigaiPhase;
-        const wasAutoFilled = (phase === 'phase1_love' && autoFilledPhases.phase1_love) || 
-                             (phase === 'phase2_good_at' && autoFilledPhases.phase2_good_at);
-        
-        let count = 0;
-        let max = MIN_ANSWERS_PER_PHASE;
-        if (phase === 'phase1_love') count = phaseAnswerCounts.love;
-        else if (phase === 'phase2_good_at') count = phaseAnswerCounts.goodAt;
-        else if (phase === 'phase3_world') count = phaseAnswerCounts.worldNeeds;
-        else if (phase === 'phase4_paid') count = phaseAnswerCounts.paidFor;
-        
-        return (
-          <div 
-            key={phase} 
-            className={`phase-dot ikigai ${isComplete ? 'complete' : ''} ${isCurrent ? 'current' : ''} ${wasAutoFilled ? 'auto-filled' : ''}`}
-            title={`${IKIGAI_PHASE_LABELS[phase]}${wasAutoFilled ? ' (Auto-filled)' : ''} (${count}/${max})`}
-          />
-        );
-      });
-      
-      // Current counts
-      let currentCount = 0;
-      if (currentIkigaiPhase === 'phase1_love') currentCount = phaseAnswerCounts.love;
-      else if (currentIkigaiPhase === 'phase2_good_at') currentCount = phaseAnswerCounts.goodAt;
-      else if (currentIkigaiPhase === 'phase3_world') currentCount = phaseAnswerCounts.worldNeeds;
-      else if (currentIkigaiPhase === 'phase4_paid') currentCount = phaseAnswerCounts.paidFor;
-      
-      return (
-        <div className="phase-tracker ikigai-tracker">
-          <span className="tracker-label">Phase:</span>
-          <div className="phase-dots">{dots}</div>
-          <span className="tracker-phase-name">
-            {currentIkigaiPhase === 'complete' ? '✓ Complete' : `${IKIGAI_PHASE_LABELS[currentIkigaiPhase]} (${currentCount}/${MIN_ANSWERS_PER_PHASE})`}
-          </span>
-        </div>
-      );
-    }
-    
-    return null;
+
+    return (
+      <PhaseTracker
+        sessionMode={sessionMode}
+        whyFinderExchangeCount={whyFinderExchangeCount}
+        currentIkigaiPhase={currentIkigaiPhase}
+        autoFilledPhases={autoFilledPhases}
+        phaseAnswerCounts={phaseAnswerCounts}
+      />
+    );
   }
 
   private renderHeader() {
-    const { models, selectedModel, isLoadingModels, sessionMode, whyProfiles, selectedWhyProfileId, ikigaiProfiles, selectedIkigaiProfileId } = this.state;
-
-    const getModeTitle = () => {
-      switch (sessionMode) {
-        case 'why_finder': return '🧭 Why Discovery';
-        case 'ikigai_builder': return '🎯 Ikigai Builder';
-        case 'decision_helper': return '🤔 Decision Helper';
-        default: return '🧭 Why Discovery';
-      }
-    };
+    const {
+      models,
+      selectedModel,
+      isLoadingModels,
+      sessionMode,
+      whyProfiles,
+      selectedWhyProfileId,
+      ikigaiProfiles,
+      selectedIkigaiProfileId,
+    } = this.state;
 
     return (
-      <div className="why-header">
-        <div className="header-left">
-          <span className="header-title">{getModeTitle()}</span>
-          {sessionMode !== 'why_finder' && (
-            <button className="btn-back" onClick={this.handleBackToWhyFinder} title="Start new Why Discovery">← New</button>
-          )}
-        </div>
-
-        <div className="header-center">
-          {/* Why Profile Selector */}
-          <select 
-            className="profile-select"
-            value={selectedWhyProfileId || ''}
-            onChange={this.handleWhyProfileSelect}
-            title="Select Why Profile for Ikigai Builder"
-          >
-            <option value="">Select Why Profile...</option>
-            {whyProfiles.map(p => (
-              <option key={p.id} value={p.id}>
-                {p.name} (L:{p.whatYouLove.length}/G:{p.whatYouAreGoodAt.length})
-              </option>
-            ))}
-          </select>
-
-          {/* Ikigai Profile Selector */}
-          <select
-            className="profile-select"
-            value={selectedIkigaiProfileId || ''}
-            onChange={this.handleIkigaiProfileSelect}
-            title="Select Ikigai Profile for Decision Helper"
-          >
-            <option value="">Select Ikigai Profile...</option>
-            {ikigaiProfiles.map(p => (
-              <option key={p.id} value={p.id}>{p.name} {p.isComplete ? '✓' : ''}</option>
-            ))}
-          </select>
-
-          {/* Ikigai Builder Button - DISABLED if no Why profiles */}
-          <button
-            className="btn-ikigai-builder themed"
-            onClick={this.handleStartIkigaiBuilder}
-            disabled={whyProfiles.length === 0 || sessionMode === 'ikigai_builder'}
-            title={whyProfiles.length === 0 ? 'Complete a Why Discovery first' : 'Start Ikigai Builder'}
-          >
-            🎯 Ikigai
-          </button>
-
-          {/* Decision Helper Button */}
-          <button
-            className="btn-decision-helper"
-            onClick={this.handleStartDecisionHelper}
-            disabled={ikigaiProfiles.length === 0 || !selectedIkigaiProfileId}
-            title={ikigaiProfiles.length === 0 ? 'Create an Ikigai profile first' : 'Start Decision Helper'}
-          >
-            Decision Helper
-          </button>
-        </div>
-
-        <div className="header-right">
-          <select className="model-select" value={selectedModel?.name || ''} onChange={this.handleModelSelect} disabled={isLoadingModels}>
-            {models.map(m => (<option key={m.name} value={m.name}>{m.name}</option>))}
-          </select>
-        </div>
-      </div>
+      <SessionHeader
+        sessionMode={sessionMode}
+        models={models}
+        selectedModel={selectedModel}
+        isLoadingModels={isLoadingModels}
+        whyProfiles={whyProfiles}
+        selectedWhyProfileId={selectedWhyProfileId}
+        ikigaiProfiles={ikigaiProfiles}
+        selectedIkigaiProfileId={selectedIkigaiProfileId}
+        onBackToWhyFinder={this.handleBackToWhyFinder}
+        onWhyProfileSelect={this.handleWhyProfileSelect}
+        onIkigaiProfileSelect={this.handleIkigaiProfileSelect}
+        onStartIkigaiBuilder={this.handleStartIkigaiBuilder}
+        onStartDecisionHelper={this.handleStartDecisionHelper}
+        onModelSelect={this.handleModelSelect}
+      />
     );
   }
 
@@ -1747,41 +1649,27 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     return (
       <div className="why-chat">
         {messages.map(msg => (
-          <div key={msg.id} className={`chat-message ${msg.sender}`}>
-            <div className={`message-bubble ${msg.isStreaming ? 'streaming' : ''}`}>
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
-              {msg.isStreaming && <span className="typing-cursor">▋</span>}
-            </div>
-          </div>
+          <ChatMessage
+            key={msg.id}
+            id={msg.id}
+            sender={msg.sender}
+            content={msg.content}
+            isStreaming={msg.isStreaming}
+          />
         ))}
-        
+
         {showSaveWhyPrompt && (
-          <div className="profile-save-container">
-            <div className="profile-save-card themed">
-              <h4>💾 Save Your Why Profile</h4>
-              <ReactMarkdown>{WHY_COMPLETE_SAVE_PROMPT}</ReactMarkdown>
-              <div className="profile-save-form">
-                <input 
-                  type="text" 
-                  className="profile-name-input" 
-                  placeholder="e.g., My Why 2025..." 
-                  value={whyProfileName} 
-                  onChange={e => this.setState({ whyProfileName: e.target.value })}
-                  disabled={isLoading}
-                />
-                <button 
-                  className="btn-save-profile themed" 
-                  onClick={this.handleSaveWhyProfile} 
-                  disabled={!whyProfileName.trim() || isLoading}
-                >
-                  {isLoading ? '⏳ Saving...' : 'Save Why Profile'}
-                </button>
-                <button className="btn-skip" onClick={this.handleSkipSaveWhy} disabled={isLoading}>Skip</button>
-              </div>
-            </div>
-          </div>
+          <ProfileSaveCard
+            type="why"
+            profileName={whyProfileName}
+            isLoading={isLoading}
+            onNameChange={(value) => this.setState({ whyProfileName: value })}
+            onSave={this.handleSaveWhyProfile}
+            onSkip={this.handleSkipSaveWhy}
+            savePromptText={WHY_COMPLETE_SAVE_PROMPT}
+          />
         )}
-        
+
         {showBuildIkigaiPrompt && (
           <div className="ikigai-prompt-container">
             <div className="ikigai-prompt themed">
@@ -1792,96 +1680,55 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
             </div>
           </div>
         )}
-        
+
         {isIkigaiComplete && currentIkigaiPhase === 'complete' && (
-          <div className="profile-save-container">
-            <div className="profile-save-card themed">
-              <h4>💾 Save Your Ikigai Profile</h4>
-              <p>Save your profile to use Decision Helper.</p>
-              <div className="profile-save-form">
-                <input 
-                  type="text" 
-                  className="profile-name-input" 
-                  placeholder="e.g., Career 2025..." 
-                  value={profileName} 
-                  onChange={e => this.setState({ profileName: e.target.value })}
-                  disabled={isLoading}
-                />
-                <button 
-                  className="btn-save-profile themed" 
-                  onClick={this.handleSaveIkigaiProfile} 
-                  disabled={!profileName.trim() || isLoading}
-                >
-                  {isLoading ? '⏳ Saving...' : 'Save Ikigai Profile'}
-                </button>
-              </div>
-            </div>
-          </div>
+          <ProfileSaveCard
+            type="ikigai"
+            profileName={profileName}
+            isLoading={isLoading}
+            onNameChange={(value) => this.setState({ profileName: value })}
+            onSave={this.handleSaveIkigaiProfile}
+          />
         )}
-        
+
         <div ref={this.chatEndRef} />
       </div>
     );
   }
 
   private renderInput() {
-    const { inputText, isLoading, isStreaming, currentPhase, sessionMode, isIkigaiComplete, showSaveWhyPrompt } = this.state;
-
-    const isWhyFinderComplete = sessionMode === 'why_finder' && currentPhase === 'completed';
-    const shouldHideInput = (isWhyFinderComplete && !showSaveWhyPrompt) || isIkigaiComplete;
-
-    if (shouldHideInput) {
-      return (
-        <div className="why-input">
-          <div className="session-complete">
-            <span>✅ {sessionMode === 'why_finder' ? 'Why Discovery Complete!' : 'Ikigai Profile Ready!'}</span>
-          </div>
-        </div>
-      );
-    }
+    const {
+      inputText,
+      isLoading,
+      isStreaming,
+      currentPhase,
+      sessionMode,
+      currentIkigaiPhase,
+      whyFinderExchangeCount,
+      phaseAnswerCounts,
+      isIkigaiComplete,
+      showSaveWhyPrompt,
+    } = this.state;
 
     return (
-      <div className="why-input">
-        <div className="input-wrapper">
-          <textarea
-            ref={this.inputRef}
-            className="input-textarea"
-            value={inputText}
-            onChange={e => this.setState({ inputText: e.target.value })}
-            onKeyPress={this.handleKeyPress}
-            placeholder={this.getInputPlaceholder()}
-            disabled={isLoading || showSaveWhyPrompt}
-            rows={1}
-          />
-        </div>
-        
-        {isStreaming ? (
-          <button className="btn-stop" onClick={this.handleStopGeneration}>■</button>
-        ) : (
-          <button className="btn-send" onClick={this.handleSendMessage} disabled={!inputText.trim() || isLoading || showSaveWhyPrompt}>➤</button>
-        )}
-      </div>
+      <ChatInput
+        ref={this.inputRef}
+        inputText={inputText}
+        isLoading={isLoading}
+        isStreaming={isStreaming}
+        sessionMode={sessionMode}
+        currentPhase={currentPhase}
+        currentIkigaiPhase={currentIkigaiPhase}
+        whyFinderExchangeCount={whyFinderExchangeCount}
+        phaseAnswerCounts={phaseAnswerCounts}
+        isIkigaiComplete={isIkigaiComplete}
+        showSaveWhyPrompt={showSaveWhyPrompt}
+        onInputChange={(value) => this.setState({ inputText: value })}
+        onSend={this.handleSendMessage}
+        onStop={this.handleStopGeneration}
+        onKeyPress={this.handleKeyPress}
+      />
     );
-  }
-
-  private getInputPlaceholder(): string {
-    const { sessionMode, currentIkigaiPhase, whyFinderExchangeCount, phaseAnswerCounts } = this.state;
-    
-    switch (sessionMode) {
-      case 'why_finder':
-        return `Exchange ${whyFinderExchangeCount + 1}/${WHY_FINDER_TOTAL_EXCHANGES} - Share your thoughts...`;
-      case 'ikigai_builder':
-        let count = 0;
-        if (currentIkigaiPhase === 'phase1_love') count = phaseAnswerCounts.love;
-        else if (currentIkigaiPhase === 'phase2_good_at') count = phaseAnswerCounts.goodAt;
-        else if (currentIkigaiPhase === 'phase3_world') count = phaseAnswerCounts.worldNeeds;
-        else if (currentIkigaiPhase === 'phase4_paid') count = phaseAnswerCounts.paidFor;
-        return `${IKIGAI_PHASE_LABELS[currentIkigaiPhase]} (${count}/${MIN_ANSWERS_PER_PHASE}) - Share your answer...`;
-      case 'decision_helper':
-        return 'What decision are you thinking through?';
-      default:
-        return 'Share your thoughts...';
-    }
   }
 
   render() {
