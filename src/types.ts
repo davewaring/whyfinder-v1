@@ -3,7 +3,96 @@
  * With Why Profiles, Ikigai Profiles (4 phases), and proper counter tracking
  */
 
-// Service types from BrainDrive
+// ==============================================================================
+// API and Service Types
+// ==============================================================================
+
+/**
+ * Supported AI model providers
+ */
+export type ModelProvider = 'ollama' | 'anthropic' | 'openai' | 'openrouter';
+
+/**
+ * HTTP request options for API calls
+ */
+export interface RequestOptions {
+  /** Request timeout in milliseconds */
+  timeout?: number;
+  /** Additional HTTP headers */
+  headers?: Record<string, string>;
+  /** AbortController signal for cancellation */
+  signal?: AbortSignal;
+}
+
+/**
+ * API service interface provided by BrainDrive
+ * Uses generics for type-safe request/response handling
+ */
+export interface ApiService {
+  /** GET request with typed response */
+  get<T = unknown>(url: string, options?: RequestOptions): Promise<T>;
+  /** POST request with typed request body and response */
+  post<T = unknown, D = object>(url: string, data: D, options?: RequestOptions): Promise<T>;
+  /** PUT request with typed request body and response */
+  put?<T = unknown, D = object>(url: string, data: D, options?: RequestOptions): Promise<T>;
+  /** DELETE request with typed response */
+  delete?<T = unknown>(url: string, options?: RequestOptions): Promise<T>;
+  /** Streaming POST request for AI responses */
+  postStreaming?<D = object>(
+    url: string,
+    data: D,
+    onChunk: (chunk: string) => void,
+    options?: RequestOptions
+  ): Promise<void>;
+}
+
+/**
+ * Theme service for dark/light mode support
+ */
+export interface ThemeService {
+  getCurrentTheme: () => string;
+  addThemeChangeListener: (listener: (theme: string) => void) => void;
+  removeThemeChangeListener: (listener: (theme: string) => void) => void;
+}
+
+/**
+ * Settings value types that can be stored
+ */
+export type SettingValue = string | number | boolean | null | Record<string, unknown>;
+
+/**
+ * Settings service for plugin configuration
+ */
+export interface SettingsService {
+  getSetting<T extends SettingValue = SettingValue>(key: string): Promise<T | null>;
+  setSetting<T extends SettingValue>(key: string, value: T): Promise<void>;
+}
+
+/**
+ * Plugin state data structure for session persistence
+ */
+export interface PluginStateData {
+  sessionMode?: SessionMode;
+  currentIkigaiPhase?: IkigaiPhase;
+  phaseStorage?: PhaseStorageData;
+  messages?: ChatMessage[];
+  autoFilledPhases?: AutoFilledPhases;
+  phaseAnswerCounts?: PhaseAnswerCounts;
+  selectedWhyProfileId?: string | null;
+  lastUpdated?: string;
+}
+
+/**
+ * Plugin state service for session persistence
+ */
+export interface PluginStateService {
+  save(data: PluginStateData): Promise<void>;
+  load(): Promise<PluginStateData | null>;
+}
+
+/**
+ * All services provided by BrainDrive to plugins
+ */
 export interface Services {
   api: ApiService;
   theme: ThemeService;
@@ -11,36 +100,93 @@ export interface Services {
   pluginState?: PluginStateService;
 }
 
-export interface ApiService {
-  get: (url: string, options?: any) => Promise<any>;
-  post: (url: string, data: any, options?: any) => Promise<any>;
-  put?: (url: string, data: any, options?: any) => Promise<any>;
-  delete?: (url: string, options?: any) => Promise<any>;
-  postStreaming?: (url: string, data: any, onChunk: (chunk: string) => void, options?: any) => Promise<void>;
+/**
+ * Plugin configuration options
+ */
+export interface PluginConfig {
+  /** Default model provider */
+  defaultProvider?: ModelProvider;
+  /** Enable debug logging */
+  debug?: boolean;
+  /** Custom API endpoints */
+  endpoints?: Record<string, string>;
 }
 
-export interface ThemeService {
-  getCurrentTheme: () => string;
-  addThemeChangeListener: (listener: (theme: string) => void) => void;
-  removeThemeChangeListener: (listener: (theme: string) => void) => void;
+// ==============================================================================
+// API Response Types
+// ==============================================================================
+
+/**
+ * Response from Ollama /api/tags endpoint
+ */
+export interface OllamaModelsResponse {
+  models?: Array<{ name: string; modified_at?: string; size?: number }>;
 }
 
-export interface SettingsService {
-  getSetting: (key: string) => Promise<any>;
-  setSetting: (key: string, value: any) => Promise<void>;
+/**
+ * Response from OpenRouter /api/v1/models endpoint
+ */
+export interface OpenRouterModelsResponse {
+  data?: Array<{ id: string; name?: string }>;
 }
 
-export interface PluginStateService {
-  save: (data: any) => Promise<void>;
-  load: () => Promise<any>;
+/**
+ * Response from settings API for AI providers
+ */
+export interface ProviderSettingsResponse {
+  data?: {
+    ollamaUrl?: string;
+    openrouterApiKey?: string;
+    anthropicApiKey?: string;
+    openaiApiKey?: string;
+  };
 }
 
-// Props passed to the component by BrainDrive
+/**
+ * Generic API response wrapper
+ */
+export interface ApiResponse<T> {
+  success: boolean;
+  data?: T;
+  error?: string;
+}
+
+/**
+ * Response from profile save API
+ */
+export interface ProfileSaveResponse {
+  success: boolean;
+  filename?: string;
+  error?: string;
+}
+
+/**
+ * Response from profiles list API
+ */
+export interface ProfilesListResponse {
+  success: boolean;
+  profiles?: WhyProfile[] | IkigaiProfile[];
+  error?: string;
+}
+
+/**
+ * Response from AI completion API (non-streaming)
+ */
+export interface AICompletionResponse {
+  data?: string;
+  message?: { content: string };
+  choices?: Array<{ message?: { content: string } }>;
+  response?: string;
+}
+
+/**
+ * Props passed to the component by BrainDrive
+ */
 export interface BrainDriveWhyDetectorProps {
   services: Services;
   moduleId?: string;
   instanceId?: string;
-  config?: Record<string, any>;
+  config?: PluginConfig;
 }
 
 // ==============================================================================

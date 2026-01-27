@@ -26,6 +26,7 @@ import {
   ComputedOverlaps,
   ChatMessage,
   PhaseAnswerCounts,
+  PluginStateData,
   generateId
 } from '../types';
 
@@ -56,6 +57,44 @@ const IKIGAI_PROFILES_KEY = `${STORAGE_PREFIX}ikigai_profiles`;
 const WHY_PROFILES_API = '/api/v1/ikigai/why-profiles';
 const IKIGAI_PROFILES_API = '/api/v1/ikigai/ikigai-profiles';
 
+/**
+ * Standard AI response structure from various providers (Ollama, OpenAI, Anthropic, etc.)
+ * Each provider returns different response shapes, this union covers all cases.
+ */
+interface AIResponse {
+  /** Plain text response (Ollama format) */
+  text?: string;
+  /** Content field (Anthropic format) */
+  content?: string;
+  /** Response field (some Ollama endpoints) */
+  response?: string;
+  /** Message object (chat completion format) */
+  message?: { content: string };
+  /** Choices array (OpenAI/OpenRouter format) */
+  choices?: Array<{
+    message?: { content: string };
+    delta?: { content: string };
+  }>;
+  /** Nested data (some API wrapper formats) */
+  data?: string | AIResponse;
+}
+
+/**
+ * Raw strength data structure from AI JSON extraction
+ */
+interface RawStrengthJSON {
+  text?: string;
+  sourceQuote?: string;
+  source_quote?: string;
+  phase?: string;
+}
+
+/**
+ * Phase summary data structures (varies by phase)
+ * Using Record type since structure depends on AI response
+ */
+type PhaseSummaryData = Record<string, unknown>;
+
 export class AIService {
   private services: Services;
   private currentUserId: string | null = null;
@@ -68,7 +107,7 @@ export class AIService {
   private async initializeUserId(): Promise<void> {
     try {
       if (this.services?.api) {
-        const response = await this.services.api.get('/api/v1/auth/me');
+        const response = await this.services.api.get<{ id?: string }>('/api/v1/auth/me');
         if (response?.id) {
           this.currentUserId = response.id;
         }
@@ -82,7 +121,7 @@ export class AIService {
   // LOCAL STORAGE HELPERS (Primary Storage)
   // ===========================================================================
 
-  private saveToLocalStorage(key: string, data: any): void {
+  private saveToLocalStorage<T>(key: string, data: T): void {
     try {
       const jsonStr = JSON.stringify(data);
       localStorage.setItem(key, jsonStr);
@@ -93,7 +132,7 @@ export class AIService {
     }
   }
 
-  private loadFromLocalStorage(key: string): any {
+  private loadFromLocalStorage<T>(key: string): T | null {
     try {
       const jsonStr = localStorage.getItem(key);
       if (!jsonStr) {
@@ -125,12 +164,26 @@ export class AIService {
   async fetchModels(): Promise<ModelInfo[]> {
     if (!this.services?.api) return [];
 
+    interface ModelsApiResponse {
+      models?: Array<{
+        name?: string;
+        id?: string;
+        provider?: string;
+        server_name?: string;
+        serverName?: string;
+        server_id?: string;
+        serverId?: string;
+      }>;
+      data?: { models?: ModelsApiResponse['models'] };
+    }
+
     try {
-      const resp = await this.services.api.get('/api/v1/ai/providers/all-models');
-      const raw = resp?.models || resp?.data?.models || (Array.isArray(resp) ? resp : []);
+      const resp = await this.services.api.get<ModelsApiResponse | ModelsApiResponse['models']>('/api/v1/ai/providers/all-models');
+      const respObj = resp as ModelsApiResponse;
+      const raw = respObj?.models || respObj?.data?.models || (Array.isArray(resp) ? resp : []);
 
       return Array.isArray(raw)
-        ? raw.map((m: any) => {
+        ? raw.map((m) => {
             const provider = m.provider || 'ollama';
             return {
               name: m.name || m.id || '',
@@ -148,22 +201,36 @@ export class AIService {
   }
 
   private async fetchOllamaModelsFallback(): Promise<ModelInfo[]> {
-    try {
-      const settingsResp = await this.services.api.get('/api/v1/settings/instances', {
-        params: { definition_id: 'ollama_servers_settings', scope: 'user', user_id: 'current' }
-      });
+    interface SettingsInstance {
+      value?: string | { servers?: Array<{ id: string; serverName: string; serverAddress: string; apiKey?: string }> };
+    }
+    interface SettingsResponse {
+      data?: SettingsInstance | SettingsInstance[];
+    }
+    interface OllamaModel {
+      name: string;
+    }
 
-      let settingsData: any = null;
+    try {
+      // Note: params is passed as query parameters, not in RequestOptions
+      const settingsResp = await this.services.api.get<SettingsResponse | SettingsInstance[]>(
+        '/api/v1/settings/instances?definition_id=ollama_servers_settings&scope=user&user_id=current'
+      );
+
+      let settingsData: SettingsInstance | null = null;
       if (Array.isArray(settingsResp) && settingsResp.length > 0) {
         settingsData = settingsResp[0];
-      } else if (settingsResp?.data) {
-        settingsData = Array.isArray(settingsResp.data) ? settingsResp.data[0] : settingsResp.data;
+      } else {
+        const respObj = settingsResp as SettingsResponse;
+        if (respObj?.data) {
+          settingsData = Array.isArray(respObj.data) ? respObj.data[0] : respObj.data;
+        }
       }
 
       if (!settingsData?.value) return [];
 
       const parsedValue = typeof settingsData.value === 'string'
-        ? JSON.parse(settingsData.value)
+        ? JSON.parse(settingsData.value) as { servers?: Array<{ id: string; serverName: string; serverAddress: string; apiKey?: string }> }
         : settingsData.value;
 
       const servers = Array.isArray(parsedValue?.servers) ? parsedValue.servers : [];
@@ -171,14 +238,14 @@ export class AIService {
 
       for (const server of servers) {
         try {
-          const params: Record<string, string> = {
-            server_url: encodeURIComponent(server.serverAddress),
+          const queryParams = new URLSearchParams({
+            server_url: server.serverAddress,
             settings_id: 'ollama_servers_settings',
             server_id: server.id,
-          };
-          if (server.apiKey) params.api_key = server.apiKey;
+          });
+          if (server.apiKey) queryParams.set('api_key', server.apiKey);
 
-          const modelResponse = await this.services.api.get('/api/v1/ollama/models', { params });
+          const modelResponse = await this.services.api.get<OllamaModel[]>(`/api/v1/ollama/models?${queryParams}`);
           for (const m of (Array.isArray(modelResponse) ? modelResponse : [])) {
             models.push({
               name: m.name,
@@ -209,13 +276,13 @@ export class AIService {
    * - Complete conversation history for each phase
    * - All extracted insights, quotes, bullets
    * - Timestamps, exchange counts, model info
-   * 
+   *
    * This is NOT sent to the model - only short summaries are sent.
    * When user saves as profile, this full data is persisted.
    */
-  async saveTempState(state: any): Promise<void> {
+  async saveTempState(state: PluginStateData): Promise<void> {
     try {
-      const tempState = {
+      const tempState: PluginStateData = {
         ...state,
         lastUpdated: new Date().toISOString()
       };
@@ -311,7 +378,7 @@ export class AIService {
       console.log('AIService: Raw extraction response length:', fullResponse.length);
 
       // FIX: Use robust JSON extraction
-      const parsed = this.extractValidJson(fullResponse);
+      const parsed = this.extractValidJson(fullResponse) as Record<string, unknown> | null;
       if (parsed) {
         console.log('AIService: Successfully parsed extraction data');
         return {
@@ -378,7 +445,7 @@ export class AIService {
     phaseName: string,
     conversation: ChatMessage[],
     model: ModelInfo
-  ): Promise<any> {
+  ): Promise<PhaseSummaryData> {
     if (!this.services?.api) throw new Error('API service not available');
 
     const conversationForSummary = conversation.map(m => ({
@@ -398,7 +465,7 @@ export class AIService {
 
       // FIX: Use more robust JSON extraction
       const parsed = this.extractValidJson(fullResponse);
-      if (parsed) return parsed;
+      if (parsed) return parsed as PhaseSummaryData;
       
       console.warn('AIService: Could not parse JSON from response, using fallback');
       return this.createFallbackSummary(phaseName, conversation);
@@ -415,7 +482,7 @@ export class AIService {
    * 2. Find the last complete JSON object
    * 3. Try to parse the whole response
    */
-  private extractValidJson(response: string): any | null {
+  private extractValidJson(response: string): unknown {
     if (!response) return null;
 
     // Strategy 0: Try parsing the trimmed response as valid JSON directly
@@ -480,7 +547,7 @@ export class AIService {
     return null;
   }
 
-  private createFallbackSummary(phaseName: string, conversation: ChatMessage[]): any {
+  private createFallbackSummary(phaseName: string, conversation: ChatMessage[]): PhaseSummaryData {
     const userMessages = conversation
       .filter(m => m.sender === 'user')
       .map(m => m.content.substring(0, 150));
@@ -518,13 +585,13 @@ export class AIService {
       );
 
       // FIX: Use robust JSON extraction
-      const parsed = this.extractValidJson(fullResponse);
+      const parsed = this.extractValidJson(fullResponse) as Record<string, unknown> | null;
       if (parsed) {
         return {
-          passion: parsed.passion || { bullets: [], summary: '' },
-          mission: parsed.mission || { bullets: [], summary: '' },
-          profession: parsed.profession || { bullets: [], summary: '' },
-          vocation: parsed.vocation || { bullets: [], summary: '' },
+          passion: (parsed.passion as ComputedOverlaps['passion']) || { bullets: [], summary: '' },
+          mission: (parsed.mission as ComputedOverlaps['mission']) || { bullets: [], summary: '' },
+          profession: (parsed.profession as ComputedOverlaps['profession']) || { bullets: [], summary: '' },
+          vocation: (parsed.vocation as ComputedOverlaps['vocation']) || { bullets: [], summary: '' },
           computedAt: new Date().toISOString()
         };
       }
@@ -579,7 +646,7 @@ export class AIService {
       const jsonMatch = fullResponse.match(/\[[\s\S]*\]/);
       if (jsonMatch) {
         const strengths = JSON.parse(jsonMatch[0]);
-        return strengths.map((s: any) => ({
+        return strengths.map((s: RawStrengthJSON) => ({
           text: s.text || '',
           sourceQuote: s.sourceQuote || s.source_quote || '',
           phase: s.phase || phase
@@ -646,7 +713,7 @@ export class AIService {
           { timeout: 120000, signal: abortController?.signal }
         );
       } else {
-        const response = await this.services.api.post(
+        const response = await this.services.api.post<AIResponse>(
           '/api/v1/ai/providers/chat',
           { ...requestParams, stream: false },
           { timeout: 60000 }
@@ -661,9 +728,15 @@ export class AIService {
     }
   }
 
-  private extractTextFromResponse(data: any): string {
+  /**
+   * Extract text content from various AI provider response formats.
+   * Handles Ollama, OpenAI, Anthropic, and OpenRouter response structures.
+   */
+  private extractTextFromResponse(data: AIResponse | string | null | undefined): string {
     if (!data) return '';
     if (typeof data === 'string') return data;
+    // Handle nested data (some API wrapper formats)
+    if (data.data) return this.extractTextFromResponse(data.data);
     if (data.text) return data.text;
     if (data.content) return data.content;
     if (data.response) return data.response;
@@ -739,7 +812,11 @@ export class AIService {
     try {
       // Try API first (saves to JSON files)
       if (this.services?.api) {
-        const response = await this.services.api.get(`${WHY_PROFILES_API}/files`);
+        interface WhyProfilesResponse {
+          success?: boolean;
+          profiles?: WhyProfile[];
+        }
+        const response = await this.services.api.get<WhyProfilesResponse>(`${WHY_PROFILES_API}/files`);
         if (response?.success && Array.isArray(response.profiles)) {
           console.log('AIService: Loaded', response.profiles.length, 'Why profiles from files');
           return response.profiles;
@@ -748,10 +825,10 @@ export class AIService {
     } catch (apiError) {
       console.warn('AIService: API load failed, trying localStorage:', apiError);
     }
-    
+
     // Fallback to localStorage
     try {
-      const profiles = this.loadFromLocalStorage(WHY_PROFILES_KEY) || [];
+      const profiles = this.loadFromLocalStorage<WhyProfile[]>(WHY_PROFILES_KEY) || [];
       console.log('AIService: Loaded', profiles.length, 'Why profiles from localStorage');
       return Array.isArray(profiles) ? profiles : [];
     } catch (error) {
@@ -770,7 +847,11 @@ export class AIService {
     try {
       // Try API first (saves to JSON file)
       if (this.services?.api) {
-        const response = await this.services.api.post(`${WHY_PROFILES_API}/file`, profile);
+        interface SaveResponse {
+          success?: boolean;
+          filename?: string;
+        }
+        const response = await this.services.api.post<SaveResponse>(`${WHY_PROFILES_API}/file`, profile);
         if (response?.success) {
           console.log(`AIService: Why profile "${profile.name}" saved to file: ${response.filename}`);
           return profile;
@@ -779,10 +860,10 @@ export class AIService {
     } catch (apiError) {
       console.warn('AIService: API save failed, trying localStorage:', apiError);
     }
-    
+
     // Fallback to localStorage
     try {
-      const profiles: WhyProfile[] = this.loadFromLocalStorage(WHY_PROFILES_KEY) || [];
+      const profiles: WhyProfile[] = this.loadFromLocalStorage<WhyProfile[]>(WHY_PROFILES_KEY) || [];
       const existingIndex = profiles.findIndex((p: WhyProfile) => p.id === profile.id);
       
       if (existingIndex >= 0) {
@@ -843,7 +924,11 @@ export class AIService {
     try {
       // Try API first (loads from JSON files)
       if (this.services?.api) {
-        const response = await this.services.api.get(`${IKIGAI_PROFILES_API}/files`);
+        interface IkigaiProfilesResponse {
+          success?: boolean;
+          profiles?: IkigaiProfile[];
+        }
+        const response = await this.services.api.get<IkigaiProfilesResponse>(`${IKIGAI_PROFILES_API}/files`);
         if (response?.success && Array.isArray(response.profiles)) {
           console.log('AIService: Loaded', response.profiles.length, 'Ikigai profiles from files');
           return response.profiles;
@@ -852,10 +937,10 @@ export class AIService {
     } catch (apiError) {
       console.warn('AIService: API load failed, trying localStorage:', apiError);
     }
-    
+
     // Fallback to localStorage
     try {
-      const profiles = this.loadFromLocalStorage(IKIGAI_PROFILES_KEY) || [];
+      const profiles = this.loadFromLocalStorage<IkigaiProfile[]>(IKIGAI_PROFILES_KEY) || [];
       console.log('AIService: Loaded', profiles.length, 'Ikigai profiles from localStorage');
       return Array.isArray(profiles) ? profiles : [];
     } catch (error) {
@@ -874,7 +959,11 @@ export class AIService {
     try {
       // Try API first (saves to JSON file)
       if (this.services?.api) {
-        const response = await this.services.api.post(`${IKIGAI_PROFILES_API}/file`, profile);
+        interface SaveResponse {
+          success?: boolean;
+          filename?: string;
+        }
+        const response = await this.services.api.post<SaveResponse>(`${IKIGAI_PROFILES_API}/file`, profile);
         if (response?.success) {
           console.log(`AIService: Ikigai profile "${profile.name}" saved to file: ${response.filename}`);
           return profile;
@@ -883,10 +972,10 @@ export class AIService {
     } catch (apiError) {
       console.warn('AIService: API save failed, trying localStorage:', apiError);
     }
-    
+
     // Fallback to localStorage
     try {
-      const profiles: IkigaiProfile[] = this.loadFromLocalStorage(IKIGAI_PROFILES_KEY) || [];
+      const profiles: IkigaiProfile[] = this.loadFromLocalStorage<IkigaiProfile[]>(IKIGAI_PROFILES_KEY) || [];
       const existingIndex = profiles.findIndex((p: IkigaiProfile) => p.id === profile.id);
       
       if (existingIndex >= 0) {

@@ -886,9 +886,18 @@ class BrainDriveWhyDetector extends Component<BrainDriveWhyDetectorProps, BrainD
     this.setState({ isLoading: true });
     
     try {
-      const summary = await this.aiService.summarizePhase(currentIkigaiPhase, phaseMessages, selectedModel);
+      const summaryRaw = await this.aiService.summarizePhase(currentIkigaiPhase, phaseMessages, selectedModel);
+      // Type assertion for phase summary data
+      const summary = summaryRaw as {
+        love?: { bullets?: string[]; quotes?: string[]; summary?: string };
+        good_at?: { bullets?: string[]; quotes?: string[]; summary?: string };
+        world_needs?: { bullets?: string[]; quotes?: string[]; who_to_help?: string[]; summary?: string };
+        paid_for?: { current?: string[]; potential?: string[]; constraints?: string[]; quotes?: string[]; summary?: string };
+        key_insights?: string[];
+        context_summary?: string;
+      };
       let newStorage = { ...phaseStorage, whyProfileId: selectedWhyProfileId || undefined };
-      
+
       if (currentIkigaiPhase === 'phase1_love') {
         newStorage.phase1 = {
           fullConversation: phaseMessages,

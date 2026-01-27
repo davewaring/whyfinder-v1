@@ -311,11 +311,20 @@ export function useIkigai({
     onLoadingChange(true);
 
     try {
-      const summary = await aiService.summarizePhase(
+      const summaryRaw = await aiService.summarizePhase(
         currentIkigaiPhase,
         phaseMessages,
         selectedModel
       );
+      // Type assertion for phase summary data from AI
+      const summary = summaryRaw as {
+        love?: { bullets?: string[]; quotes?: string[]; summary?: string };
+        good_at?: { bullets?: string[]; quotes?: string[]; summary?: string };
+        world_needs?: { bullets?: string[]; quotes?: string[]; who_to_help?: string[]; summary?: string };
+        paid_for?: { current?: string[]; potential?: string[]; constraints?: string[]; quotes?: string[]; summary?: string };
+        key_insights?: string[];
+        context_summary?: string;
+      };
       let newStorage = { ...phaseStorage, whyProfileId: selectedWhyProfileId || undefined };
 
       if (currentIkigaiPhase === 'phase1_love') {
