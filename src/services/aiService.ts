@@ -30,8 +30,11 @@ import {
   generateId
 } from '../types';
 
-import { 
-  getCoachSystemPrompt, 
+import { withRetry } from '../utils/retry';
+import { safeSetItem } from '../utils/storage';
+
+import {
+  getCoachSystemPrompt,
   getIkigaiBuilderPrompt, 
   getDecisionHelperPrompt,
   getOverlapComputationPrompt,
@@ -122,14 +125,13 @@ export class AIService {
   // ===========================================================================
 
   private saveToLocalStorage<T>(key: string, data: T): void {
-    try {
-      const jsonStr = JSON.stringify(data);
-      localStorage.setItem(key, jsonStr);
-      console.log(`Storage: Saved ${key} (${jsonStr.length} bytes)`);
-    } catch (error) {
-      console.error(`Storage: Error saving ${key}:`, error);
-      throw new Error(`Failed to save data: ${error instanceof Error ? error.message : 'Storage error'}`);
+    const jsonStr = JSON.stringify(data);
+    const result = safeSetItem(key, jsonStr);
+    if (!result.success) {
+      console.error(`Storage: Error saving ${key}:`, result.error);
+      throw new Error(result.error || 'Failed to save data');
     }
+    console.log(`Storage: Saved ${key} (${jsonStr.length} bytes)`);
   }
 
   private loadFromLocalStorage<T>(key: string): T | null {
@@ -178,7 +180,10 @@ export class AIService {
     }
 
     try {
-      const resp = await this.services.api.get<ModelsApiResponse | ModelsApiResponse['models']>('/api/v1/ai/providers/all-models');
+      const resp = await withRetry(
+        () => this.services.api.get<ModelsApiResponse | ModelsApiResponse['models']>('/api/v1/ai/providers/all-models'),
+        { maxAttempts: 2 }
+      );
       const respObj = resp as ModelsApiResponse;
       const raw = respObj?.models || respObj?.data?.models || (Array.isArray(resp) ? resp : []);
 
@@ -713,10 +718,13 @@ export class AIService {
           { timeout: 120000, signal: abortController?.signal }
         );
       } else {
-        const response = await this.services.api.post<AIResponse>(
-          '/api/v1/ai/providers/chat',
-          { ...requestParams, stream: false },
-          { timeout: 60000 }
+        const response = await withRetry(
+          () => this.services.api.post<AIResponse>(
+            '/api/v1/ai/providers/chat',
+            { ...requestParams, stream: false },
+            { timeout: 60000 }
+          ),
+          { maxAttempts: 2 }
         );
         const text = this.extractTextFromResponse(response?.data || response);
         if (text) onChunk(text);
@@ -816,7 +824,10 @@ export class AIService {
           success?: boolean;
           profiles?: WhyProfile[];
         }
-        const response = await this.services.api.get<WhyProfilesResponse>(`${WHY_PROFILES_API}/files`);
+        const response = await withRetry(
+          () => this.services.api.get<WhyProfilesResponse>(`${WHY_PROFILES_API}/files`),
+          { maxAttempts: 2 }
+        );
         if (response?.success && Array.isArray(response.profiles)) {
           console.log('AIService: Loaded', response.profiles.length, 'Why profiles from files');
           return response.profiles;
@@ -928,7 +939,10 @@ export class AIService {
           success?: boolean;
           profiles?: IkigaiProfile[];
         }
-        const response = await this.services.api.get<IkigaiProfilesResponse>(`${IKIGAI_PROFILES_API}/files`);
+        const response = await withRetry(
+          () => this.services.api.get<IkigaiProfilesResponse>(`${IKIGAI_PROFILES_API}/files`),
+          { maxAttempts: 2 }
+        );
         if (response?.success && Array.isArray(response.profiles)) {
           console.log('AIService: Loaded', response.profiles.length, 'Ikigai profiles from files');
           return response.profiles;

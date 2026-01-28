@@ -3,7 +3,7 @@
  * Handles Why and Ikigai profile saving logic
  */
 
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import {
   ChatMessage,
   SessionData,
@@ -186,9 +186,12 @@ export function useProfiles({
   /**
    * Save Why profile
    */
+  const isSavingRef = useRef(false);
+
   const handleSaveWhyProfile = useCallback(async () => {
     // Prevent double-clicks
-    if (isLoading) return;
+    if (isLoading || isSavingRef.current) return;
+    isSavingRef.current = true;
 
     if (!aiService) {
       onError('Service not initialized. Please refresh the page.');
@@ -271,6 +274,8 @@ export function useProfiles({
       console.error('Error saving Why profile:', error);
       onError(`Failed to save Why profile: ${error instanceof Error ? error.message : 'Unknown error'}`);
       onLoadingChange(false);
+    } finally {
+      isSavingRef.current = false;
     }
   }, [
     aiService,
@@ -302,7 +307,8 @@ export function useProfiles({
    */
   const handleSaveIkigaiProfile = useCallback(async () => {
     // Prevent double-clicks
-    if (isLoading) return;
+    if (isLoading || isSavingRef.current) return;
+    isSavingRef.current = true;
 
     if (!aiService) {
       onError('Service not initialized. Please refresh the page.');
@@ -410,6 +416,8 @@ export function useProfiles({
         `Failed to save Ikigai profile: ${error instanceof Error ? error.message : 'Unknown error'}`
       );
       onLoadingChange(false);
+    } finally {
+      isSavingRef.current = false;
     }
   }, [
     aiService,

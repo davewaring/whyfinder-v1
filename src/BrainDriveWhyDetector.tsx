@@ -34,10 +34,12 @@ import {
   ChatInput,
   ProfileSaveCard,
   SessionHeader,
+  ErrorBoundary,
 } from './components';
 
 import { AIService } from './services';
 import { useWhyFinder, useIkigai, useDecisionHelper, useProfiles } from './hooks';
+import { getUserErrorMessage, validateModelSelection } from './utils';
 import {
   WHY_COMPLETE_SAVE_PROMPT,
   getIkigaiAnalysisResult,
@@ -270,9 +272,19 @@ function BrainDriveWhyDetector({ services }: BrainDriveWhyDetectorProps) {
   // Event handlers
   const handleSendMessage = useCallback(() => {
     if (!inputText.trim() || isLoading) return;
+
+    // Validate model before sending
+    if (selectedModel) {
+      const modelCheck = validateModelSelection(selectedModel.name, models);
+      if (!modelCheck.valid) {
+        setError(modelCheck.error || 'Invalid model selection');
+        return;
+      }
+    }
+
     sendCoachMessage(inputText.trim());
     setInputText('');
-  }, [inputText, isLoading, sendCoachMessage]);
+  }, [inputText, isLoading, sendCoachMessage, selectedModel, models]);
 
   const handleKeyPress = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -458,11 +470,20 @@ function BrainDriveWhyDetector({ services }: BrainDriveWhyDetectorProps) {
   const isLoadingState = isInitializing || isLoadingModels;
   const noModels = !isLoadingState && models.length === 0;
 
+  // Convert raw error strings to user-friendly messages when they look like technical errors
+  const displayError = error ? (() => {
+    if (error.includes('Failed to fetch') || error.includes('NetworkError') || error.includes('timeout')) {
+      const friendly = getUserErrorMessage(new Error(error));
+      return `${friendly.title}: ${friendly.message} ${friendly.action}`;
+    }
+    return error;
+  })() : '';
+
   return (
     <div className={`why-detector ${currentTheme === 'dark' ? 'dark-theme' : ''}`}>
-      {error && (
+      {displayError && (
         <div className="error-banner">
-          <span>⚠️ {error}</span>
+          <span>⚠️ {displayError}</span>
           <button className="error-dismiss" onClick={dismissError}>×</button>
         </div>
       )}
@@ -577,4 +598,12 @@ function BrainDriveWhyDetector({ services }: BrainDriveWhyDetectorProps) {
   );
 }
 
-export default BrainDriveWhyDetector;
+function BrainDriveWhyDetectorWithBoundary(props: BrainDriveWhyDetectorProps) {
+  return (
+    <ErrorBoundary>
+      <BrainDriveWhyDetector {...props} />
+    </ErrorBoundary>
+  );
+}
+
+export default BrainDriveWhyDetectorWithBoundary;

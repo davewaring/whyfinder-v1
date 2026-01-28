@@ -217,7 +217,7 @@ That's the summary.`;
 
       expect(() => {
         callSaveToLocalStorage(service, 'test_key', { data: 'x'.repeat(10000) });
-      }).toThrow('Failed to save data: QuotaExceeded');
+      }).toThrow('Storage error: QuotaExceeded');
     });
   });
 

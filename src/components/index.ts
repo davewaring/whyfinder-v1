@@ -16,3 +16,5 @@ export type { ProfileSaveCardProps } from './ProfileSaveCard';
 
 export { SessionHeader } from './SessionHeader';
 export type { SessionHeaderProps } from './SessionHeader';
+
+export { ErrorBoundary } from './ErrorBoundary';

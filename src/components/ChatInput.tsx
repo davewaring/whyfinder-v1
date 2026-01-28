@@ -11,6 +11,7 @@ import {
   MIN_ANSWERS_PER_PHASE,
   IKIGAI_PHASE_LABELS,
 } from '../types';
+import { LIMITS } from '../utils';
 
 export interface ChatInputProps {
   inputText: string;
@@ -103,6 +104,9 @@ export const ChatInput = memo(
       onInputChange(e.target.value);
     };
 
+    const charCount = inputText.length;
+    const showCharCount = charCount > LIMITS.USER_MESSAGE_MAX * 0.8;
+
     return (
       <div className="why-input">
         <div className="input-wrapper">
@@ -114,8 +118,20 @@ export const ChatInput = memo(
             onKeyPress={onKeyPress}
             placeholder={placeholder}
             disabled={isLoading || showSaveWhyPrompt}
+            maxLength={LIMITS.USER_MESSAGE_MAX}
             rows={1}
           />
+          {showCharCount && (
+            <span className="char-count" style={{
+              position: 'absolute',
+              bottom: '4px',
+              right: '8px',
+              fontSize: '0.7rem',
+              color: charCount >= LIMITS.USER_MESSAGE_MAX ? '#e53935' : '#999',
+            }}>
+              {charCount}/{LIMITS.USER_MESSAGE_MAX}
+            </span>
+          )}
         </div>
 
         {isStreaming ? (

@@ -3,8 +3,9 @@
  * Card UI for saving Why or Ikigai profiles
  */
 
-import { memo, ChangeEvent } from 'react';
+import { memo, useState, ChangeEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
+import { LIMITS, validateProfileName } from '../utils';
 
 export interface ProfileSaveCardProps {
   type: 'why' | 'ikigai';
@@ -28,8 +29,17 @@ export const ProfileSaveCard = memo(function ProfileSaveCard({
   onSkip,
   savePromptText,
 }: ProfileSaveCardProps) {
+  const [validationError, setValidationError] = useState('');
+
   const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
-    onNameChange(e.target.value);
+    const value = e.target.value;
+    onNameChange(value);
+    if (value.trim()) {
+      const result = validateProfileName(value);
+      setValidationError(result.valid ? '' : (result.error || ''));
+    } else {
+      setValidationError('');
+    }
   };
 
   const title = type === 'why' ? '💾 Save Your Why Profile' : '💾 Save Your Ikigai Profile';
@@ -52,7 +62,13 @@ export const ProfileSaveCard = memo(function ProfileSaveCard({
             value={profileName}
             onChange={handleChange}
             disabled={isLoading}
+            maxLength={LIMITS.PROFILE_NAME_MAX}
           />
+          {validationError && (
+            <span style={{ color: '#e53935', fontSize: '0.75rem', marginTop: '2px' }}>
+              {validationError}
+            </span>
+          )}
           <button
             className="btn-save-profile themed"
             onClick={onSave}

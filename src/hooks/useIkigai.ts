@@ -138,6 +138,7 @@ export function useIkigai({
     ]
   );
 
+
   /**
    * Generate Ikigai summary from storage
    */
